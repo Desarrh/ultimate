@@ -95,7 +95,7 @@ function starSvg(fill, i) {
   return `<svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24"><defs><clipPath id="sh${i}"><rect x="0" y="0" width="${fill * 24}" height="24"/></clipPath></defs>
     <path d="${d}" fill="rgba(255,255,255,.14)"/><path d="${d}" fill="#00E054" clip-path="url(#sh${i})"/></svg>`;
 }
-const starsHtml = (v) => [1, 2, 3, 4, 5].map((i) => `<button class="star" data-act="rate" data-v="${i}" aria-label="Noter ${i} sur 5">${starSvg(v >= i ? 1 : v >= i - 0.5 ? 0.5 : 0, i)}</button>`).join('');
+const starsHtml = (v) => [1, 2, 3, 4, 5].map((i) => `<button class="star" data-act="rate" data-v="${i}" aria-label="${T(`Noter ${i} sur 5`, `Rate ${i} out of 5`)}">${starSvg(v >= i ? 1 : v >= i - 0.5 ? 0.5 : 0, i)}</button>`).join('');
 const heartSvg = (on) => `<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="${on ? '#FF8000' : 'none'}" stroke="${on ? '#FF8000' : 'currentColor'}" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.1C1.4 8 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.6 3.5 4.3 6.9-1.8 4.5-9.3 9.1-9.3 9.1z"/></svg>`;
 const isSoft = (g) => g.tags.includes('Logiciel');
 const isDemo = (g) => g.tags.includes('Démo');
@@ -772,7 +772,7 @@ function tunePanel(g) {
         return `<div class="tn-row${diff ? ' diff' : ''}" role="row"><span role="cell">${esc(x.label)}</span><span role="cell" class="muted">${known ? esc(tv(x.current)) : '—'}</span><span role="cell"><b>${esc(tv(x.rec))}</b></span><span role="cell" class="muted">${esc(x.reason)}${(x.src || []).length ? ` <span class="tn-src">${x.src.map((k) => esc(k.toUpperCase())).join(' · ')}</span>` : ''}</span></div>`;
       }).join('')}
     </div>
-    <p class="muted tn-foot" data-notr>${esc(T('Sources :', 'Sources:'))} <br>${sh.sources.map((x) => `<button class="alink" data-act="url" data-v="${esc(x.url)}" style="min-height:0">${esc(x.id.toUpperCase())} · ${esc(x.name)}</button>`).join('<br>')}<br>${esc(T('Estimations sans chiffres d\'images/s promis.', 'Estimates, no promised FPS numbers.'))}</p></div>`;
+    <p class="muted tn-foot" data-notr>${esc(T('Sources :', 'Sources:'))} <br>${sh.sources.map((x) => `<button class="alink" data-act="url" data-v="${esc(x.url)}" style="min-height:0">${esc(x.id.toUpperCase())} · ${esc(LANG === 'en' ? x.nameEn || x.name : x.name)}</button>`).join('<br>')}<br>${esc(T('Estimations sans chiffres d\'images/s promis.', 'Estimates, no promised FPS numbers.'))}</p></div>`;
 }
 async function tuneWrite(g, restore) {
   const sh = sheetFor(g), r = TUNE_LAST[g.id];
@@ -962,7 +962,7 @@ function renderStats() {
       <div class="kpis glass">
         <div><span class="k">TOTAL</span><span class="v">${fmtH(total)}</span><span class="muted" style="font-size:12px">${(total / 60 / 24).toFixed(0)} ${T('j', 'd')}</span></div>
         <div><span class="k">2 DERNIÈRES SEMAINES</span><span class="v">${recent ? fmtH(recent) : '—'}</span></div>
-        <div><span class="k">JOUÉS EN ${year}</span><span class="v">${thisYear.length}</span></div>
+        <div><span class="k">${T('JOUÉS EN', 'PLAYED IN')} ${year}</span><span class="v">${thisYear.length}</span></div>
         <div><span class="k">SÉRIE</span><span class="v">${streak}<small>${T('j', 'd')}</small></span></div>
       </div></section>
     <div class="stat-grid">
@@ -1065,7 +1065,7 @@ function renderModal() {
     m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="Nouvelle collection" style="width:min(440px,100%)">
       <h2 style="margin:0">Nouvelle collection</h2>
       <label for="col-name">Nom</label><input id="col-name" type="text" maxlength="40" placeholder="Nom" autocomplete="off">
-      <div class="row2">${PALETTE.map((c, i) => `<button class="swatch" data-act="colcolor" data-v="${c}" aria-label="Couleur ${i + 1}" aria-pressed="${i === 0}" style="background:${c}"></button>`).join('')}</div>
+      <div class="row2">${PALETTE.map((c, i) => `<button class="swatch" data-act="colcolor" data-v="${c}" aria-label="${T('Couleur', 'Color')} ${i + 1}" aria-pressed="${i === 0}" style="background:${c}"></button>`).join('')}</div>
       <div class="row2" style="justify-content:flex-end"><button class="btn2" data-act="close-modal">Annuler</button><button class="btn2 pri" data-act="createcol" data-v="${esc(gid)}">Créer</button></div>
       <span class="err" id="col-err"></span></div></div>`;
     setTimeout(() => $('#col-name')?.focus(), 50);
@@ -1400,7 +1400,7 @@ function openEdit(id) {
 function renderUpdPill() {
   const b = $('#upd-pill'); if (!b) return;
   b.hidden = !S.update;
-  if (S.update) b.innerHTML = `${icon.upd} Mise à jour ${esc(S.update.version)}`;
+  if (S.update) b.innerHTML = `${icon.upd} ${T('Mise à jour', 'Update to')} ${esc(S.update.version)}`;
 }
 
 function commitSettingsText() {

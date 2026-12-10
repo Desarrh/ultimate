@@ -199,7 +199,7 @@ fn copy_into(src: &Path, dest_root: &Path, n: &mut u64) {
 pub fn backup(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>, base: Option<&str>) -> Result<(u64, PathBuf), String> {
     let pats = patterns(manifest, name, appid);
     if pats.is_empty() {
-        return Err(format!("Emplacement des sauvegardes de {name} inconnu."));
+        return Err(if crate::accounts::fr() { format!("Emplacement des sauvegardes de {name} inconnu.") } else { format!("Don't know where {name} keeps its saves.") });
     }
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
     let stamp = {

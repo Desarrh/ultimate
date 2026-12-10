@@ -7,9 +7,11 @@ use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
 
 const SERVICE: &str = "dev.local.launcher";
 
-/// UI language is French (else English): picks the language of achievement names.
+/// UI language is French (else English), for the texts produced on the Rust side and by the stores.
 pub static FR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn fr() -> bool { FR.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn fr() -> bool { FR.load(std::sync::atomic::Ordering::Relaxed) }
+/// Language name for Steam requests.
+pub fn steam_lang() -> &'static str { if fr() { "french" } else { "english" } }
 // Public client of the Epic Games Launcher (same flow as open-source launchers like Legendary/Heroic).
 const EPIC_ID: &str = "34a02cf8f4414e29b15921876da36f9a";
 const EPIC_SECRET: &str = "daafbccc737745039dffe53d94fc76cf";
@@ -72,7 +74,7 @@ pub async fn steam_owned(c: &Client, key: &str, sid: u64) -> Option<HashMap<u32,
 
 pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> AchList {
     let empty = |n: &str| AchList { unlocked: 0, total: 0, list: vec![], note: Some(n.into()) };
-    let schema = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={key}&appid={appid}&l={}", if fr() { "french" } else { "english" })).await;
+    let schema = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={key}&appid={appid}&l={}", steam_lang())).await;
     let defs = schema.as_ref().and_then(|s| s.pointer("/game/availableGameStats/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if defs.is_empty() {
         return empty("Aucun succès.");

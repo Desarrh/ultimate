@@ -1,7 +1,8 @@
-// Languages: English by default, French available. Static French texts are translated in the DOM;
+// English and French. The Windows language until one is picked in Settings. Static French texts are translated in the DOM;
 // dynamic ones (dates, counts) go through T(fr, en) in main.js.
 
-export const LANG = (() => { try { return localStorage.getItem('lang') || 'en'; } catch { return 'en'; } })();
+const system = () => (globalThis.navigator?.language?.toLowerCase().startsWith('fr') ? 'fr' : 'en');
+export const LANG = (() => { try { return localStorage.getItem('lang') || system(); } catch { return system(); } })();
 export const LOCALE = LANG === 'en' ? 'en-US' : 'fr-FR';
 export const T = (fr, en) => (LANG === 'en' ? en : fr);
 export const dec = (x, d = 1) => (Number.isInteger(+x) ? String(x) : (+x).toFixed(d).replace('.', LANG === 'en' ? '.' : ','));
@@ -68,6 +69,19 @@ const EN = {
   'Chemin de Vigie': 'Vigie path', 'Vigie introuvable : options inactives.': 'Vigie not found: options disabled.',
   'Jeu introuvable': 'Game not found', Grille: 'Grid', Liste: 'List', Affichage: 'View', ORDRE: 'ORDER', Décroissant: 'Descending', Croissant: 'Ascending', 'Inclure les apps': 'Include apps', 'Afficher plus': 'Show more', Panthéon: 'Hall of Fame', 'Croissant ↑': 'Ascending ↑', 'Décroissant ↓': 'Descending ↓', 'Succès obtenus': 'Achievements unlocked', 'Clé Steam requise (Paramètres).': 'Steam key required (Settings).', 'Connecte Epic (Paramètres).': 'Connect Epic (Settings).',
   'Profil Steam privé (Détails de jeu → Public).': 'Private Steam profile (Game details → Public).', 'À jour': 'Up to date', 'jeux': 'games', 'installés': 'installed', 'HowLongToBeat injoignable': 'HowLongToBeat unreachable', 'Déjà à jour': 'Already up to date',
+  // top bar & misc
+  'Retour à la bibliothèque': 'Back to library', Boutiques: 'Stores', 'Amis Steam': 'Steam friends', Amis: 'Friends', 'Actualiser la bibliothèque': 'Refresh library',
+  Actualiser: 'Refresh', 'Jeux gratuits de la semaine': 'Free games this week', 'Jeux gratuits': 'Free games', MAJ: 'UPDATE', Filtrer: 'Filter',
+  'Ajouter aux favoris': 'Add to favorites', 'Chargement…': 'Loading…', 'Vérification…': 'Checking…', 'Connexion…': 'Signing in…', 'Recherche…': 'Checking…',
+  Autre: 'Other', Code: 'Code',
+  // errors from the Rust side
+  'Succès caché': 'Hidden achievement', 'Connexion Epic refusée': 'Epic sign-in failed', "Liste d'amis inaccessible (profil privé ?)": "Can't load your friends list (private profile?)",
+  'Liste de souhaits inaccessible': "Can't load your wishlist", "Aucune sauvegarde d'Ultimate": 'No Ultimate backup found', 'Jeu non pris en charge': 'Game not supported',
+  'Dossier introuvable': 'Folder not found', 'Compte Steam local introuvable': 'No Steam account found on this PC', 'Compte Steam introuvable': 'No Steam account found on this PC',
+  'Dossier inconnu': 'Unknown folder', 'Lien refusé': 'Link blocked', 'Image invalide': 'Invalid image', "Ce fichier n'est pas une image.": "That file isn't an image.",
+  "Format d'image non pris en charge (JPG, PNG, WebP…)": 'Unsupported image format (use JPG, PNG, WebP…)', 'Fichier introuvable': 'File not found',
+  "Une partie est en cours : la mise à jour attendra qu'elle soit finie": "A game is running: update once you're done playing",
+  'Aucune source de mise à jour configurée': 'No update source set up', 'HowLongToBeat : trop de recherches, réessaie dans une minute': 'HowLongToBeat: too many searches, try again in a minute',
 };
 
 const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION']);

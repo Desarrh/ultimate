@@ -168,7 +168,7 @@ pub fn apply_file(file: &Path, values: &HashMap<String, Value>) -> Result<Applie
 pub fn restore_file(file: &Path) -> Result<String, String> {
     let bak = backups(file).into_iter().next().ok_or("Aucune sauvegarde d'Ultimate")?;
     let bytes = fs::read(&bak).map_err(|e| e.to_string())?;
-    serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("Sauvegarde illisible : {e}"))?;
+    serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("{} {e}", if crate::accounts::fr() { "Sauvegarde illisible :" } else { "Unreadable backup:" }))?;
     write_atomic(file, &bytes)?;
     Ok(ORIGINAL.to_string())
 }

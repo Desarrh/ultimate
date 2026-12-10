@@ -46,7 +46,7 @@ async fn prices(c: &Client, ids: &[u32]) -> Vec<Deal> {
     for chunk in ids.chunks(100) {
         let req = json!({
             "ids": chunk.iter().map(|i| json!({ "appid": i })).collect::<Vec<_>>(),
-            "context": { "language": "french", "country_code": "FR" },
+            "context": { "language": crate::accounts::steam_lang(), "country_code": "FR" },
             "data_request": { "include_assets": true, "include_all_purchase_options": true }
         });
         let Ok(r) = c.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/").query(&[("input_json", req.to_string())]).send().await else { continue };
@@ -63,7 +63,7 @@ async fn prices(c: &Client, ids: &[u32]) -> Vec<Deal> {
                 name: it.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 cover: cap.filter(|_| !fmt.is_empty()).map(|f| format!("https://shared.akamai.steamstatic.com/store_item_assets/{}", fmt.replace("${FILENAME}", f))),
                 discount: o.and_then(|o| o.get("discount_pct")).and_then(|v| v.as_u64()).unwrap_or(0),
-                price: { let p = s("formatted_final_price"); if p.is_empty() && it.get("is_free").and_then(|v| v.as_bool()) == Some(true) { "Gratuit".into() } else { p } },
+                price: { let p = s("formatted_final_price"); if p.is_empty() && it.get("is_free").and_then(|v| v.as_bool()) == Some(true) { if crate::accounts::fr() { "Gratuit" } else { "Free" }.into() } else { p } },
                 original: s("formatted_original_price"),
             });
         }
@@ -81,7 +81,8 @@ pub async fn wishlist(c: &Client, key: &str, sid: u64) -> Result<Vec<Deal>, Stri
 
 /// Paid Steam games currently free to keep (100 % off).
 pub async fn steam_free(c: &Client) -> Vec<Deal> {
-    let Some(j) = get(c, "https://store.steampowered.com/search/results/?maxprice=free&specials=1&json=1&cc=FR&l=french").await else { return vec![] };
+    let url = format!("https://store.steampowered.com/search/results/?maxprice=free&specials=1&json=1&cc=FR&l={}", crate::accounts::steam_lang());
+    let Some(j) = get(c, &url).await else { return vec![] };
     let ids: Vec<u32> = j.get("items").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| {
         let logo = i.get("logo")?.as_str()?;
         let id = logo.split("/apps/").nth(1)?.split('/').next()?.parse().ok()?;
@@ -108,13 +109,14 @@ pub struct GogFree { title: String, image: String, url: String }
 
 /// GOG giveaways / games at 100 % off.
 pub async fn gog_free(c: &Client) -> Vec<GogFree> {
-    let url = "https://catalog.gog.com/v1/catalog?limit=24&price=between:0,0&discounted=eq:true&productType=in:game,pack,dlc&countryCode=FR&locale=fr-FR&currencyCode=EUR";
-    let Some(j) = get(c, url).await else { return vec![] };
+    let (locale, web) = if crate::accounts::fr() { ("fr-FR", "fr") } else { ("en-US", "en") };
+    let url = format!("https://catalog.gog.com/v1/catalog?limit=24&price=between:0,0&discounted=eq:true&productType=in:game,pack,dlc&countryCode=FR&locale={locale}&currencyCode=EUR");
+    let Some(j) = get(c, &url).await else { return vec![] };
     j.get("products").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|p| {
         Some(GogFree {
             title: p.get("title")?.as_str()?.to_string(),
             image: p.get("coverHorizontal").or_else(|| p.get("coverVertical")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            url: p.get("storeLink").and_then(|v| v.as_str()).unwrap_or("https://www.gog.com/fr/games?priceRange=0,0&discounted=true").to_string(),
+            url: p.get("storeLink").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("https://www.gog.com/{web}/games?priceRange=0,0&discounted=true")),
         })
     }).collect()).unwrap_or_default()
 }

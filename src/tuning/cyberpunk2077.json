@@ -5,10 +5,10 @@
   "config": { "file": "%LOCALAPPDATA%\\CD Projekt Red\\Cyberpunk 2077\\UserSettings.json", "format": "cp2077" },
   "comment": "Seuils `min` : niveau de qualité (0 = tout au plus bas, 1 = tout au maximum) à partir duquel une valeur vaut son coût. Coûts et rendus résumés des sources ci-dessous ; les chiffres de perf internes (perf) ne sont que des ordres de grandeur, jamais affichés.",
   "sources": [
-    { "id": "df", "name": "Digital Foundry, réglages optimisés Cyberpunk 2077 2.0 (résumé TheGamer)", "url": "https://www.thegamer.com/best-settings-cyberpunk-2077-pc/" },
-    { "id": "hub", "name": "Hardware Unboxed / TechSpot, guide d'optimisation 2.0 et Phantom Liberty", "url": "https://www.techspot.com/guides/2745-cyberpunk-20-phantom-optimization/" },
-    { "id": "pcg", "name": "PC Gamer, meilleurs réglages Cyberpunk 2077", "url": "https://www.pcgamer.com/the-best-settings-for-cyberpunk-2077" },
-    { "id": "oc3d", "name": "Overclock3D, Phantom Liberty : performances et optimisation", "url": "https://overclock3d.net/reviews/software/cyberpunk-2077-phantom-liberty-pc-performance-review-and-optimisation-guide/6/" }
+    { "id": "df", "name": "Digital Foundry, réglages optimisés Cyberpunk 2077 2.0 (résumé TheGamer)", "nameEn": "Digital Foundry, optimized settings for Cyberpunk 2077 2.0 (TheGamer summary)", "url": "https://www.thegamer.com/best-settings-cyberpunk-2077-pc/" },
+    { "id": "hub", "name": "Hardware Unboxed / TechSpot, guide d'optimisation 2.0 et Phantom Liberty", "nameEn": "Hardware Unboxed / TechSpot, 2.0 and Phantom Liberty optimization guide", "url": "https://www.techspot.com/guides/2745-cyberpunk-20-phantom-optimization/" },
+    { "id": "pcg", "name": "PC Gamer, meilleurs réglages Cyberpunk 2077", "nameEn": "PC Gamer, best settings for Cyberpunk 2077", "url": "https://www.pcgamer.com/the-best-settings-for-cyberpunk-2077" },
+    { "id": "oc3d", "name": "Overclock3D, Phantom Liberty : performances et optimisation", "nameEn": "Overclock3D, Phantom Liberty performance review and optimisation guide", "url": "https://overclock3d.net/reviews/software/cyberpunk-2077-phantom-liberty-pc-performance-review-and-optimisation-guide/6/" }
   ],
   "perf": { "refGpu": 100, "refMp": 3.6864, "fpsLow": 125, "qualityCost": 0.45, "cpuCap": 110, "rtCost": 0.45 },
   "settings": [

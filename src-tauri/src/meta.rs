@@ -35,7 +35,7 @@ pub async fn search_steam(c: &Client, name: &str) -> Option<u32> {
     let clean = name.replace("(Beta)", "").replace("(Demo)", "").replace(['™', '®'], "");
     let r = c
         .get("https://store.steampowered.com/api/storesearch/")
-        .query(&[("term", clean.trim()), ("l", "french"), ("cc", "FR")])
+        .query(&[("term", clean.trim()), ("l", crate::accounts::steam_lang()), ("cc", "FR")])
         .send().await.ok()?.json::<Value>().await.ok()?;
     let items: Vec<(String, String, u32)> = r.get("items")?.as_array()?.iter().filter_map(|it| {
         let name = it.get("name")?.as_str()?.to_string();
@@ -105,7 +105,7 @@ pub struct Info { pub name: String, pub cover: Option<String>, pub hero: Option<
 pub async fn steam_batch(c: &Client, ids: &[u32], tags: &HashMap<u64, String>) -> Option<HashMap<u32, Info>> {
     let req = serde_json::json!({
         "ids": ids.iter().map(|i| serde_json::json!({ "appid": i })).collect::<Vec<_>>(),
-        "context": { "language": "french", "country_code": "FR" },
+        "context": { "language": crate::accounts::steam_lang(), "country_code": "FR" },
         "data_request": { "include_assets": true, "include_basic_info": false, "include_tag_count": 15 }
     });
     let r = c.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")
@@ -279,9 +279,10 @@ pub struct Free { title: String, image: String, url: String, until: String, upco
 
 pub async fn epic_free(c: &Client) -> Vec<Free> {
     // the main host is blocked by some DNS filters: fall back to the IPv4 CDN host
+    let (locale, web) = if crate::accounts::fr() { ("fr", "fr") } else { ("en-US", "en-US") };
     let mut j = None;
     for host in ["store-site-backend-static.epicgames.com", "store-site-backend-static-ipv4.ak.epicgames.com"] {
-        j = get_json(c, &format!("https://{host}/freeGamesPromotions?locale=fr&country=FR&allowCountries=FR")).await;
+        j = get_json(c, &format!("https://{host}/freeGamesPromotions?locale={locale}&country=FR&allowCountries=FR")).await;
         if j.is_some() {
             break;
         }
@@ -307,7 +308,7 @@ pub async fn epic_free(c: &Client) -> Vec<Free> {
         out.push(Free {
             title: e.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             image,
-            url: if slug.is_empty() { "https://store.epicgames.com/fr/free-games".into() } else { format!("https://store.epicgames.com/fr/p/{slug}") },
+            url: if slug.is_empty() { format!("https://store.epicgames.com/{web}/free-games") } else { format!("https://store.epicgames.com/{web}/p/{slug}") },
             until,
             upcoming,
         });
@@ -321,7 +322,7 @@ pub async fn epic_free(c: &Client) -> Vec<Free> {
 pub struct Hit { id: u32, name: String, img: String }
 
 pub async fn steam_search_list(c: &Client, q: &str) -> Vec<Hit> {
-    let Ok(r) = c.get("https://store.steampowered.com/api/storesearch/").query(&[("term", q.trim()), ("l", "french"), ("cc", "FR")]).send().await else { return vec![] };
+    let Ok(r) = c.get("https://store.steampowered.com/api/storesearch/").query(&[("term", q.trim()), ("l", crate::accounts::steam_lang()), ("cc", "FR")]).send().await else { return vec![] };
     let Ok(j) = r.json::<Value>().await else { return vec![] };
     j.get("items").and_then(|v| v.as_array()).map(|a| a.iter().take(10).filter_map(|it| Some(Hit {
         id: it.get("id")?.as_u64()? as u32,

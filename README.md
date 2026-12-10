@@ -40,7 +40,8 @@ Updates install from inside the app in one click (signed packages).
 - **Save backups** — copies your save files using the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest).
 - **Stats** — totals, top games, genres, platforms, daily history and streak.
 - **Light on resources** — Rust core, artwork resized to the displayed size and cached, virtualised grid.
-- **English & French**, controller mode, system tray, start with Windows.
+- **English & French** — follows your Windows language, switchable in Settings (the installer too).
+- Controller mode, system tray, start with Windows.
 
 <img src="docs/screenshots/game-page.png" alt="Game page" width="860">
 <p align="center"><sub>Game page: the colour follows the game, achievements, time to beat, rating, news</sub></p>
@@ -55,6 +56,10 @@ Updates install from inside the app in one click (signed packages).
 <td align="center">Hall of Fame</td>
 </tr>
 </table>
+
+## Language
+
+Ultimate speaks **English and French**. It follows your Windows display language (French on a French Windows, English everywhere else) and you can switch any time in **Settings → Language**. Store texts (game names, achievements, free games) follow the same choice; new values show up at the next refresh.
 
 ## Connecting accounts (optional)
 

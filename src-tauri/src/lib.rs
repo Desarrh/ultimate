@@ -1087,9 +1087,15 @@ pub struct User {
     /// fingerprint of the exe of games run as admin outside the hand-added ones (GOG)
     admin_fp: HashMap<String, String>,
 }
+/// "fr" on a French Windows, else "en". Only until the interface saves its own choice.
+fn system_lang() -> &'static str {
+    // SAFETY: no arguments, returns a LANGID; its low 10 bits are the language (0x0c = French)
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    if id & 0x3ff == 0x0c { "fr" } else { "en" }
+}
 impl Default for User {
     fn default() -> Self {
-        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: "en".into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new() }
+        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: system_lang().into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new() }
     }
 }
 
@@ -1108,13 +1114,18 @@ fn get_user(st: State<AppState>) -> User {
 }
 
 #[tauri::command]
-fn set_user(st: State<AppState>, mut u: User) -> Result<(), String> {
+fn set_user(app: AppHandle, st: State<AppState>, mut u: User) -> Result<(), String> {
     let old = user(&st);
     u.seen_free = old.seen_free;
     u.seen_deals = old.seen_deals;
     u.admin_fp = old.admin_fp; // kept on the Rust side only
     accounts::FR.store(u.lang == "fr", std::sync::atomic::Ordering::Relaxed);
     save(&user_path(&st), &u);
+    if u.lang != old.lang {
+        if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(&app, u.lang == "fr")) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
     // the registry is only touched when the choice changes; a failure there loses nothing else
     if u.autostart != autostart_on() {
         set_autostart(u.autostart)?;
@@ -1410,7 +1421,8 @@ fn guess_name(exe: &str) -> String {
 #[tauri::command]
 async fn add_custom(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app.dialog().file().set_title("Choisir le jeu à ajouter").add_filter("Jeux et raccourcis", &["exe", "lnk", "url", "bat"]).blocking_pick_file();
+    let (title, filter) = if accounts::fr() { ("Choisir le jeu à ajouter", "Jeux et raccourcis") } else { ("Pick a game to add", "Games and shortcuts") };
+    let picked = app.dialog().file().set_title(title).add_filter(filter, &["exe", "lnk", "url", "bat"]).blocking_pick_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let exe = path.to_string_lossy().to_string();
     let st = app.state::<AppState>();
@@ -1542,6 +1554,13 @@ fn close_stale_instances() {
     }
 }
 
+fn tray_menu(app: &AppHandle, fr: bool) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let open = MenuItem::with_id(app, "open", if fr { "Ouvrir" } else { "Open" }, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", if fr { "Quitter" } else { "Quit" }, true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &quit])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hidden = std::env::args().any(|a| a == "--hidden");
@@ -1593,14 +1612,11 @@ pub fn run() {
                 tracking: Mutex::new(HashSet::new()),
                 achsum: Mutex::new(achsum),
             });
-            use tauri::menu::{Menu, MenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             let fr = load::<User>(&app.state::<AppState>().dir.join("user.json")).lang == "fr";
             accounts::FR.store(fr, std::sync::atomic::Ordering::Relaxed);
-            let open = MenuItem::with_id(app, "open", if fr { "Ouvrir" } else { "Open" }, true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", if fr { "Quitter" } else { "Quit" }, true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
-            TrayIconBuilder::new()
+            let menu = tray_menu(app.handle(), fr)?;
+            TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))
                 .tooltip("Ultimate")
                 .menu(&menu)
