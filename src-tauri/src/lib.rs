@@ -1087,11 +1087,25 @@ pub struct User {
     /// fingerprint of the exe of games run as admin outside the hand-added ones (GOG)
     admin_fp: HashMap<String, String>,
 }
-/// "fr" on a French Windows, else "en". Only until the interface saves its own choice.
+/// Language when none was picked in Settings: the Windows regional format first (a PC can have an
+/// English interface and French formats), then the interface language, then English.
 fn system_lang() -> &'static str {
-    // SAFETY: no arguments, returns a LANGID; its low 10 bits are the language (0x0c = French)
-    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    if id & 0x3ff == 0x0c { "fr" } else { "en" }
+    use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    // SAFETY: the buffer and its length match; the returned length includes the final NUL
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    let locale = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
+    // SAFETY: no arguments, returns a LANGID
+    pick_lang(&locale, unsafe { GetUserDefaultUILanguage() })
+}
+/// `locale`: "fr-FR", "en-US"… `ui`: a LANGID, whose low 10 bits are the language.
+fn pick_lang(locale: &str, ui: u16) -> &'static str {
+    match locale.split(['-', '_']).next() {
+        Some("fr") => "fr",
+        Some("en") => "en",
+        _ if ui & 0x3ff == 0x0c => "fr",
+        _ => "en",
+    }
 }
 impl Default for User {
     fn default() -> Self {
@@ -1567,6 +1581,8 @@ pub fn run() {
     close_stale_instances();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        // the page needs it before its first render
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("syslang").js_init_script(format!("window.__SYS_LANG__ = '{}';", system_lang())).build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1648,6 +1664,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn language_follows_regional_format_then_interface() {
+        assert_eq!(super::pick_lang("fr-FR", 0x0409), "fr");
+        assert_eq!(super::pick_lang("en-US", 0x040c), "en");
+        assert_eq!(super::pick_lang("de-DE", 0x040c), "fr");
+        assert_eq!(super::pick_lang("de-DE", 0x0407), "en");
+        assert_eq!(super::pick_lang("", 0x0409), "en");
+    }
+
     #[test]
     fn ymd_dates() {
         assert_eq!(super::ymd(0), "1970-01-01");

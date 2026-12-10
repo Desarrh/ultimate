@@ -1,7 +1,7 @@
-// English and French. The Windows language until one is picked in Settings. Static French texts are translated in the DOM;
+// English and French. Follows Windows (see system_lang in lib.rs) until one is picked in Settings. Static French texts are translated in the DOM;
 // dynamic ones (dates, counts) go through T(fr, en) in main.js.
 
-const system = () => (globalThis.navigator?.language?.toLowerCase().startsWith('fr') ? 'fr' : 'en');
+const system = () => globalThis.__SYS_LANG__ || 'en';
 export const LANG = (() => { try { return localStorage.getItem('lang') || system(); } catch { return system(); } })();
 export const LOCALE = LANG === 'en' ? 'en-US' : 'fr-FR';
 export const T = (fr, en) => (LANG === 'en' ? en : fr);

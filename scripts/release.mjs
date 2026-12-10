@@ -2,6 +2,7 @@
 // Usage : node scripts/release.mjs <proprietaire/depot> ["notes de version"]
 // Clé privée : %USERPROFILE%\.tauri\ultimate.key (jamais dans le dépôt).
 import { execSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +27,16 @@ const latest = {
   platforms: { 'windows-x86_64': { signature: sig, url: `https://github.com/${repo}/releases/download/v${v}/${encodeURIComponent(setup)}` } },
 };
 fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(latest, null, 2));
-console.log(`\nVersion ${v} prête. À publier sur https://github.com/${repo}/releases/new (tag v${v}) :`);
-console.log(`  - ${path.join(dir, setup)}`);
-console.log(`  - ${path.join(dir, 'latest.json')}`);
+// Fixed names for the direct links of the README (releases/latest/download/…): they must be in every release.
+const out = path.join(dir, `v${v}`);
+fs.mkdirSync(out, { recursive: true });
+const exe = 'src-tauri/target/release/Ultimate.exe';
+const assets = {
+  [setup]: path.join(dir, setup), [`${setup}.sig`]: path.join(dir, `${setup}.sig`), 'latest.json': path.join(dir, 'latest.json'),
+  [`Ultimate_${v}_x64-portable.exe`]: exe, 'Ultimate-setup.exe': path.join(dir, setup), 'Ultimate-portable.exe': exe,
+};
+for (const [name, from] of Object.entries(assets)) fs.copyFileSync(from, path.join(out, name));
+const sums = Object.keys(assets).filter((n) => n.endsWith('.exe')).map((n) => `${createHash('sha256').update(fs.readFileSync(path.join(out, n))).digest('hex')}  ${n}`);
+fs.writeFileSync(path.join(out, 'SHA256SUMS.txt'), sums.join('\n') + '\n');
+console.log(`\nVersion ${v} prête. Publier tous les fichiers de ${out} sur https://github.com/${repo}/releases/new (tag v${v}).`);
 console.log(`Source à mettre dans Ultimate > Paramètres : https://github.com/${repo}/releases/latest/download/latest.json`);

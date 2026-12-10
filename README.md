@@ -1,5 +1,9 @@
 <div align="center">
 
+### [⬇ Télécharger Ultimate](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-setup.exe) · [⬇ Download Ultimate](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-setup.exe)
+
+[Version portable / Portable version](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-portable.exe) · Windows 10/11
+
 <img src="assets/icon.png" width="112" alt="Ultimate">
 
 # Ultimate
@@ -18,7 +22,7 @@ Steam, Epic Games, GOG and any `.exe` — in one place.
 
 ## Download
 
-Get **`Ultimate_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/Desarrh/ultimate/releases/latest) and run it.
+Get **[`Ultimate-setup.exe`](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-setup.exe)** and run it. All files and checksums are on the [latest release](https://github.com/Desarrh/ultimate/releases/latest).
 Updates install from inside the app in one click (signed packages).
 
 ## Features
@@ -59,7 +63,7 @@ Updates install from inside the app in one click (signed packages).
 
 ## Language
 
-Ultimate speaks **English and French**. It follows your Windows display language (French on a French Windows, English everywhere else) and you can switch any time in **Settings → Language**. Store texts (game names, achievements, free games) follow the same choice; new values show up at the next refresh.
+Ultimate speaks **English and French**. It follows your Windows regional format, then your display language (English if neither is French) and you can switch any time in **Settings → Language**. Store texts (game names, achievements, free games) follow the same choice; new values show up at the next refresh.
 
 ## Connecting accounts (optional)
 
