@@ -2,6 +2,8 @@
 
 ### [⬇ Télécharger Ultimate](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-setup.exe) · [⬇ Download Ultimate](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-setup.exe)
 
+Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Ultimate page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/ultimate.md)
+
 [Version portable / Portable version](https://github.com/Desarrh/ultimate/releases/latest/download/Ultimate-portable.exe) · Windows 10/11
 
 <img src="assets/icon.png" width="112" alt="Ultimate">
