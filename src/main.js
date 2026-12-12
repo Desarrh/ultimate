@@ -1109,11 +1109,11 @@ function renderModal() {
         <span class="err" id="wp-err"></span>
       </div>
 
-      <div class="box"><h3>Vigie ${VIG.found ? '<span class="ok">✓</span>' : ''}</h3>
+      <div class="box"><h3>Lookout ${VIG.found ? '<span class="ok">✓</span>' : ''}</h3>
         ${tog('gameMode', 'Mode jeu pendant les parties', !VIG.caps.gameMode)}
         ${tog('devGuard', 'Prévenir si des serveurs de dev tournent', !VIG.caps.devState)}
-        <div class="row2"><input id="vg-path" type="text" value="${esc(u.vigiePath || '')}" placeholder="C:\\Dev\\vigie\\dist\\Vigie.exe" aria-label="Chemin de Vigie" style="flex:1"></div>
-        <span class="muted" style="font-size:12px;word-break:break-all">${VIG.found ? esc(VIG.path) + (VIG.caps.devState ? '' : ` · ${esc(T('garde-fou dev : Vigie trop ancien', 'dev guard: Vigie too old'))}`) : 'Vigie introuvable : options inactives.'}</span>
+        <div class="row2"><input id="vg-path" type="text" value="${esc(u.vigiePath || '')}" placeholder="C:\\Dev\\vigie\\dist\\Lookout.exe" aria-label="Chemin de Lookout" style="flex:1"></div>
+        <span class="muted" style="font-size:12px;word-break:break-all">${VIG.found ? esc(VIG.path) + (VIG.caps.devState ? '' : ` · ${esc(T('garde-fou dev : Lookout trop ancien', 'dev guard: Lookout too old'))}`) : 'Lookout introuvable : options inactives.'}</span>
       </div>
 
       <div class="box"><h3>Sauvegardes</h3>
@@ -1523,8 +1523,8 @@ function commands() {
     { t: T('Paramètres', 'Settings'), k: 'Ctrl ,', run: () => act('settings') },
     { t: `${T('Mode manette', 'Controller mode')} : ${onoff(P.big)}`, run: () => setBig(!P.big) },
   ];
-  if (VIG.caps.gameMode) L.push({ t: `${T('Mode jeu Vigie', 'Vigie game mode')} : ${onoff(S.user.gameMode)}`, run: () => { S.user.gameMode = !S.user.gameMode; saveUser(); toast(`Vigie : ${onoff(S.user.gameMode)}`); } });
-  if (VIG.caps.gameMode) L.push({ t: T('Rendre le mode jeu maintenant (Vigie --apres-jeu)', 'End game mode now (Vigie --apres-jeu)'), run: () => { invoke('game_mode_end').catch(() => {}); toast(T('Fin du mode jeu…', 'Ending game mode…')); } });
+  if (VIG.caps.gameMode) L.push({ t: `${T('Mode jeu Lookout', 'Lookout game mode')} : ${onoff(S.user.gameMode)}`, run: () => { S.user.gameMode = !S.user.gameMode; saveUser(); toast(`Lookout : ${onoff(S.user.gameMode)}`); } });
+  if (VIG.caps.gameMode) L.push({ t: T('Rendre le mode jeu maintenant (Lookout --apres-jeu)', 'End game mode now (Lookout --apres-jeu)'), run: () => { invoke('game_mode_end').catch(() => {}); toast(T('Fin du mode jeu…', 'Ending game mode…')); } });
   if (VIG.caps.devState) L.push({ t: `${T('Garde-fou dev', 'Dev guard')} : ${onoff(S.user.devGuard)}`, run: () => { S.user.devGuard = !S.user.devGuard; saveUser(); toast(`${T('Garde-fou dev', 'Dev guard')} : ${onoff(S.user.devGuard)}`); } });
   if (VIG.caps.devKill) L.push({ t: T('Couper les serveurs de dev, Docker et WSL', 'Stop dev servers, Docker and WSL'), run: () => { invoke('dev_kill', { keys: devKeys(DEV.v) }).catch(() => {}); DEV.at = 0; toast(T('Arrêt des serveurs de dev…', 'Stopping dev servers…')); } });
   if (g) {
@@ -1688,7 +1688,7 @@ function onLibrary(list) {
   if (P.big) getCurrentWindow().setFullscreen(true).catch(() => {});
   await listen('library', (e) => onLibrary(e.payload));
   await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') renderGame(); });
-  await listen('vigie', (e) => { if (e.payload?.msg) toast(`Vigie · ${e.payload.msg}`, 6000); });
+  await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });
   loadVigie();
   await listen('achsum', (e) => { S.achsum = e.payload; if (S.view === 'home') onLibrary(S.games); else S.homeDirty = true; });
   await loadAccounts();

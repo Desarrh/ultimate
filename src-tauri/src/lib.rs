@@ -420,7 +420,7 @@ fn vigie_bg(app: &AppHandle, args: Vec<String>, timeout_s: u64) {
         let _ = app.emit("vigie", serde_json::json!({ "arg": &args[0], "msg": msg }));
         let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
         if !focused && u.notify {
-            notify(&app, "Vigie", &msg);
+            notify(&app, "Lookout", &msg);
         }
     });
 }
@@ -1078,7 +1078,7 @@ pub struct User {
     game_mode: bool,
     /// warn about dev servers / Docker / WSL before playing (needs `Vigie --etat-dev`)
     dev_guard: bool,
-    /// Vigie.exe (or its folder), tried before the dev build (C:\Dev\vigie\dist) and the folder of Ultimate
+    /// Lookout.exe / Vigie.exe (or its folder), tried before the dev build (C:\Dev\vigie\dist) and the folder of Ultimate
     vigie_path: Option<String>,
     /// per-game "run as admin" override (default: on for hand-added .exe)
     admin_games: HashMap<String, bool>,

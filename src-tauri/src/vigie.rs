@@ -47,24 +47,33 @@ pub fn allowed(p: &Path) -> bool {
     }
 }
 
+/// Exe names of Lookout: the current one, then its former name (Vigie).
+const NAMES: [&str; 2] = ["Lookout.exe", "Vigie.exe"];
+
 /// Configured path first (file or folder), then the dev build, then next to Ultimate. Only a file
-/// named `Vigie.exe` carrying the VigieCli marker is used: the settings must not become a way to
-/// start any program.
+/// named `Lookout.exe` (or `Vigie.exe`, its former name) carrying the VigieCli marker is used: the
+/// settings must not become a way to start any program.
 pub fn find(configured: Option<&str>) -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = vec![];
     if let Some(p) = configured.map(str::trim).filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
-        let p = if p.is_dir() { p.join("Vigie.exe") } else { p };
-        let named = p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("vigie.exe")).unwrap_or(false);
-        if named && p.is_file() && caps(&p).marked {
-            c.push(p);
+        let ps: Vec<PathBuf> = if p.is_dir() { NAMES.iter().map(|n| p.join(n)).collect() } else { vec![p] };
+        for p in ps {
+            let named = p.file_name().is_some_and(|n| NAMES.iter().any(|x| n.to_string_lossy().eq_ignore_ascii_case(x)));
+            if named && p.is_file() && caps(&p).marked {
+                c.push(p);
+            }
         }
     }
-    c.push(PathBuf::from(r"C:\Dev\vigie\dist\Vigie.exe"));
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        c.push(d.join("Vigie.exe"));
+    for n in NAMES {
+        c.push(Path::new(r"C:\Dev\vigie\dist").join(n));
     }
-    // whatever its place (C:\Dev is writable by any local account), only a Vigie.exe carrying
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        for n in NAMES {
+            c.push(d.join(n));
+        }
+    }
+    // whatever its place (C:\Dev is writable by any local account), only a Lookout.exe / Vigie.exe carrying
     // the VigieCli marker is ever run
     c.into_iter().find(|p| p.is_file() && allowed(p) && caps(p).marked)
 }
