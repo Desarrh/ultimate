@@ -6,6 +6,7 @@ mod img;
 mod saves;
 mod meta;
 mod scan;
+mod socle;
 mod vdf;
 mod vigie;
 mod win;
@@ -1762,6 +1763,7 @@ pub fn run() {
                 tracking: Mutex::new(HashSet::new()),
                 achsum: Mutex::new(achsum),
             });
+            socle::watch(app.handle().clone());
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             let fr = load::<User>(&app.state::<AppState>().dir.join("user.json")).lang == "fr";
             accounts::FR.store(fr, std::sync::atomic::Ordering::Relaxed);
@@ -1793,7 +1795,7 @@ pub fn run() {
             watch_pc(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_history, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, test_mode, hw_info, game_settings, apply_settings, restore_settings])
+        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_history, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, test_mode, hw_info, game_settings, apply_settings, restore_settings, socle::socle_read, socle::socle_backup])
         .run(ctx)
         .expect("erreur au lancement");
 }

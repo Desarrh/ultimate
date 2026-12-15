@@ -50,6 +50,7 @@ const EN = {
   Général: 'General', Langue: 'Language', 'Garder en fond à la fermeture': 'Keep running when closed', 'Lancer avec Windows': 'Start with Windows',
   Notifications: 'Notifications', 'Mode manette': 'Controller mode', Vérifier: 'Check', Apparence: 'Appearance', Accent: 'Accent', Auto: 'Auto',
   Fixe: 'Fixed', Jaquettes: 'Covers', Fond: 'Background', Image: 'Image', Jeu: 'Game', 'Choisir…': 'Choose…', Retirer: 'Remove', Flou: 'Blur',
+  'Suivre le thème partagé': 'Follow the shared theme',
   Sombre: 'Dim', 'Flou des panneaux': 'Panel blur', Animations: 'Animations', Sauvegardes: 'Save backups', 'Après chaque session': 'After each session',
   Ouvrir: 'Open', 'Retirer la clé': 'Remove key', 'Clé API': 'API key', 'Obtenir une clé ↗': 'Get a key ↗', '· domaine : localhost · profil public': '· domain: localhost · public profile',
   Déconnecter: 'Disconnect', 'Connexion ↗': 'Sign in ↗', OK: 'OK', Fermer: 'Close', 'Ultimate est à jour.': 'Ultimate is up to date.',

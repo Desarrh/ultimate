@@ -4,11 +4,12 @@ import '@fontsource/inter/latin-600.css';
 import '@fontsource/inter/latin-700.css';
 import '@fontsource/bricolage-grotesque/latin-600.css';
 import '@fontsource/bricolage-grotesque/latin-800.css';
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
 import { choose, genres } from './pick.js';
+import { resolve as resolveShared } from './shared.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
 import { canAdmin, isAdmin as adminFor } from './admin.js';
 import { SLIDER, cpuShort, recommend, sheetFor } from './tuning.js';
@@ -24,7 +25,7 @@ const S = {
 };
 const $ = (s) => document.querySelector(s);
 const P = (() => {
-  const d = { wp: 'auto', wpGame: '', wpBlur: 0, wpDim: 45, big: false, accentMode: 'dyn', accentFixed: '#FF6B9A', size: 'M', glass: true, motion: true };
+  const d = { wp: 'auto', wpGame: '', wpBlur: 0, wpDim: 45, big: false, accentMode: 'dyn', accentFixed: '#FF6B9A', size: 'M', glass: true, motion: true, follow: true };
   try { return { ...d, ...JSON.parse(localStorage.getItem('prefs') || '{}') }; } catch { return d; }
 })();
 const savePrefs = () => { try { localStorage.setItem('prefs', JSON.stringify(P)); } catch { /* ignore */ } };
@@ -196,6 +197,7 @@ function hexDeep(hex) {
   return `#${f(n >> 16 & 255)}${f(n >> 8 & 255)}${f(n & 255)}`;
 }
 function theme(a, d) {
+  if (SH) return; // the shared look sets accent and background
   if (P.accentMode === 'fixed') { a = P.accentFixed; d = hexDeep(a); }
   const r = document.documentElement.style;
   r.setProperty('--a', a || '#B8C2D6');
@@ -205,15 +207,51 @@ function setBg(src, blur, custom) {
   const img = $('#bg-img');
   document.body.classList.toggle('wp', !!custom);
   img.classList.toggle('blur', !!blur && !custom);
-  img.style.filter = custom ? `blur(${P.wpBlur}px)` : '';
-  img.style.transform = custom && P.wpBlur ? 'scale(1.06)' : '';
-  document.documentElement.style.setProperty('--dim', String(P.wpDim / 100));
+  const sb = custom && SH?.bg, blurPx = sb ? sb.blur : P.wpBlur;
+  img.style.filter = custom ? `blur(${blurPx}px)` : '';
+  img.style.transform = custom && blurPx ? 'scale(1.06)' : '';
+  img.style.objectFit = sb ? sb.fit : ''; img.style.objectPosition = sb ? sb.pos : '';
+  document.documentElement.style.setProperty('--dim', String(sb ? sb.dim : P.wpDim / 100));
   if (img.dataset.src === (src || '')) return;
   img.dataset.src = src || '';
   if (!src) { img.removeAttribute('src'); return; }
   img.classList.add('loading');
   img.onload = () => img.classList.remove('loading');
   img.src = src;
+}
+// ---------- shared look (Socle: %APPDATA%\Socle\theme-partage.json, read and watched on the Rust side) ----------
+let SH = null; // the shared look translated for Ultimate (null: none, or not followed)
+let shRaw = (() => { try { return JSON.parse(localStorage.getItem('shared') || 'null'); } catch { return null; } })(); // { ts, theme, image }
+const sysDark = matchMedia('(prefers-color-scheme: dark)');
+const shImg = () => (shRaw?.image ? `${convertFileSrc(shRaw.image)}?t=${shRaw.ts}` : '');
+let shSet = [];
+function applyShared() {
+  const r = document.documentElement.style, b = document.body;
+  for (const k of shSet) r.removeProperty(k);
+  SH = shRaw && P.follow !== false ? resolveShared(shRaw.theme, { sys: sysDark.matches, image: shRaw.image }) : null;
+  shSet = SH ? Object.keys(SH.vars) : [];
+  for (const k of shSet) r.setProperty(k, SH.vars[k]);
+  r.colorScheme = SH ? (SH.dark ? 'dark' : 'light') : '';
+  b.style.fontFamily = SH ? `"${SH.font}", Inter, system-ui, sans-serif` : '';
+  b.style.zoom = SH && SH.zoom !== 1 ? String(SH.zoom) : '';
+  b.classList.toggle('sh', !!SH);
+  b.classList.toggle('sh-uni', !!SH?.bg && !SH.bg.image);
+  b.classList.toggle('exact', !!SH?.exact);
+  b.classList.toggle('sh-clear', !!SH?.exact && SH.vars['--ga'] === '0');
+}
+/** The old look, written as a theme file (Socle\sauvegardes) before a new shared one replaces it. */
+const oldLook = () => shRaw ? shRaw.theme : {
+  theme: 'sombre', animations: P.motion, accent: P.accentMode === 'fixed' ? { perso: parseInt(P.accentFixed.slice(1), 16) } : 'appli',
+  fond: { source: P.wp === 'file' && wpPath ? { type: 'image', chemin: wpPath } : { type: 'uni' }, flou: P.wpBlur / 64, voile: P.wpDim / 100, verre: 0.55, exact: false, flou_verre: 0.45, cadrage: 'Remplir', ancre: [0.5, 0.5] },
+  ultimate: { ...P },
+};
+async function checkShared(boot) {
+  let m = null;
+  try { m = await invoke('socle_read', { seen: shRaw?.ts || 0 }); } catch { /* no Socle */ }
+  if (!m) return;
+  await invoke('socle_backup', { json: JSON.stringify(oldLook()) }).catch(() => {});
+  shRaw = m; try { localStorage.setItem('shared', JSON.stringify(m)); } catch { /* ignore */ }
+  if (!boot) render();
 }
 // blurred backgrounds don't need full resolution
 const bgSrc = (g, blur) => th(g?.hero || g?.cover, blur ? 960 : bgW());
@@ -469,14 +507,18 @@ function keepScroll(host, paint) {
 }
 
 function renderHome() { S.homeDirty = false; keepScroll($('#home'), paintHome); }
-function homeTheme() {
-  const all = S.games.filter(isGame);
-  const last = [...all].filter((g) => g.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed)[0];
-  theme(catColor(S.col), libDeep());
+function homeBg(last) {
+  if (SH?.bg) { setBg(SH.bg.image ? shImg() : '', false, !!SH.bg.image); return; }
   const wpG = P.wp === 'game' && S.games.find((x) => x.id === P.wpGame);
   if (P.wp === 'file' && wpPath) setBg(loc(wpPath, P.wpBlur > 8 ? 1280 : bgW()), false, true);
   else if (wpG) setBg(th(wpG.hero || wpG.cover, P.wpBlur > 8 ? 1280 : bgW()), false, true);
   else setBg(bgSrc(last, true), true);
+}
+function homeTheme() {
+  const all = S.games.filter(isGame);
+  const last = [...all].filter((g) => g.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed)[0];
+  theme(catColor(S.col), libDeep());
+  homeBg(last);
 }
 function paintHome() {
   const all = S.games.filter(isGame);
@@ -489,10 +531,7 @@ function paintHome() {
   const last = [...all].filter((g) => g.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed)[0];
   const col = S.col;
   theme(catColor(col), libDeep());
-  const wpG = P.wp === 'game' && S.games.find((x) => x.id === P.wpGame);
-  if (P.wp === 'file' && wpPath) setBg(loc(wpPath, P.wpBlur > 8 ? 1280 : bgW()), false, true);
-  else if (wpG) setBg(th(wpG.hero || wpG.cover, P.wpBlur > 8 ? 1280 : bgW()), false, true);
-  else setBg(bgSrc(last, true), true);
+  homeBg(last);
   const cols = collections();
   const list = filtered();
   const lastMemo = last && S.memos[last.id];
@@ -1093,10 +1132,11 @@ function renderModal() {
       </div>
 
       <div class="box"><h3>Apparence</h3>
+        ${shRaw ? ltog('follow', 'Suivre le thème partagé') : ''}
+        ${SH ? `<span class="muted" style="font-size:12px">${esc(T('Couleurs, fond, accent et animations viennent du thème partagé.', 'Colours, background, accent and animations come from the shared theme.'))}</span>` : `
         <div class="srow"><span>Accent</span>${seg('acc-mode', P.accentMode, [['dyn', 'Auto'], ['fixed', 'Fixe']], 'Accent')}</div>
         ${P.accentMode === 'fixed' ? `<div class="row2">${PALETTE.map((c) => `<button class="swatch" data-act="acc-col" data-v="${c}" aria-label="${c}" aria-pressed="${P.accentFixed === c}" style="background:${c}"></button>`).join('')}
           <label class="swatch custom" style="background:${P.accentFixed}"><input id="acc-pick" type="color" value="${P.accentFixed}" class="sr"></label></div>` : ''}
-        <div class="srow"><span>Jaquettes</span>${seg('size', P.size, [['S', 'S'], ['M', 'M'], ['L', 'L']], 'Jaquettes')}</div>
         <div class="srow"><span>Fond</span>${seg('wp-mode', P.wp, [['auto', 'Auto'], ['file', 'Image'], ['game', 'Jeu']], 'Fond')}</div>
         ${P.wp === 'file' ? `<div class="row2"><label class="btn2" for="wp-file" style="display:flex;align-items:center;cursor:pointer">Choisir…</label>
           <input id="wp-file" type="file" accept="image/*" class="sr">${wpPath ? '<button class="btn2" data-act="wp-clear">Retirer</button>' : ''}</div>` : ''}
@@ -1108,6 +1148,8 @@ function renderModal() {
           <label for="wp-dim">Sombre <span id="wp-dim-v">${P.wpDim}</span></label><input id="wp-dim" class="range" type="range" min="0" max="85" value="${P.wpDim}">` : ''}
         ${ltog('glass', 'Flou des panneaux')}
         ${ltog('motion', 'Animations')}
+`}
+        <div class="srow"><span>Jaquettes</span>${seg('size', P.size, [['S', 'S'], ['M', 'M'], ['L', 'L']], 'Jaquettes')}</div>
         <span class="err" id="wp-err"></span>
       </div>
 
@@ -1146,10 +1188,11 @@ function renderModal() {
 // ---------- navigation ----------
 
 function render() {
+  applyShared();
   document.body.classList.toggle('home', S.view === 'home');
   document.body.classList.toggle('big', !!P.big);
-  document.body.classList.toggle('noglass', !P.glass);
-  document.body.classList.toggle('nomotion', !P.motion);
+  document.body.classList.toggle('noglass', !P.glass && !SH);
+  document.body.classList.toggle('nomotion', SH ? !SH.motion : !P.motion);
   for (const v of ['home', 'game', 'stats', 'trophy']) $('#' + v).hidden = S.view !== v;
   if (S.view !== 'trophy') $('#trophy').innerHTML = '';
   if (S.view !== 'game') $('#game').innerHTML = '';
@@ -1759,10 +1802,14 @@ function onLibrary(list) {
   S.memos = memos; S.achsum = achsum; S.games = lib; S.user = { ...S.user, ...user };
   if (S.user.lang !== LANG) { S.user.lang = LANG; saveUser(); }
   startI18n();
+  await checkShared(true);
   try { wpPath = await invoke('get_wallpaper'); await loadWpTint(); } catch { /* none */ }
   render();
   if (P.big) getCurrentWindow().setFullscreen(true).catch(() => {});
   await listen('library', (e) => onLibrary(e.payload));
+  await listen('socle', () => checkShared());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkShared(); });
+  sysDark.addEventListener('change', () => { if (SH) render(); });
   const onCli = (c) => {
     if (c.pick) { openPick(); return; }
     const g = c.play && S.games.find((x) => x.id === c.play); // only games of the library, never a path or a command
