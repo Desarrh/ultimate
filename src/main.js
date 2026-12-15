@@ -7,7 +7,8 @@ import '@fontsource/bricolage-grotesque/latin-800.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { LANG, LOCALE, T, dec, setLang, startI18n } from './i18n.js';
+import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
+import { choose, genres } from './pick.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
 import { canAdmin, isAdmin as adminFor } from './admin.js';
 import { SLIDER, cpuShort, recommend, sheetFor } from './tuning.js';
@@ -50,7 +51,7 @@ const IMG = 'http://img.localhost/';
 const dpr = () => window.devicePixelRatio || 1;
 const TW = () => (P.size === 'L' || dpr() > 1.3 ? 440 : 300);
 const bgW = () => [1280, 1600, 1920, 2560, 3840].find((w) => w >= innerWidth * dpr()) || 3840;
-const th = (u, w) => (u ? `${IMG}t?w=${w}&u=${encodeURIComponent(u)}` : '');
+const th = (u, w) => (u ? (u.startsWith('https://') ? `${IMG}t?w=${w}&u=${encodeURIComponent(u)}` : loc(u, w)) : ''); // a local picture path works too (demo libraries)
 const loc = (p, w) => (p ? `${IMG}f?w=${w}&p=${encodeURIComponent(p)}` : '');
 const coverSrc = (g) => th(g.cover, TW());
 
@@ -1045,6 +1046,7 @@ function renderModal() {
     </div></div>`;
     return;
   }
+  if (S.modal === 'pick' && S.pick) { m.innerHTML = pickHtml(); return; }
   if (S.modal === 'editgame' && S.edit) {
     const e = S.edit;
     m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="Modifier le jeu">
@@ -1202,10 +1204,10 @@ async function saveMemo() {
   renderGame();
 }
 
-async function launch(g, el) {
+async function launch(g, el, cli) {
   if (!g || devPrompt.end) return;
   el?.classList.remove('launching'); void el?.offsetWidth; el?.classList.add('launching');
-  if (g.installed && S.user.devGuard && VIG.caps.devState) {
+  if (g.installed && S.user.devGuard && VIG.caps.devState && !(cli && document.hidden)) { // asked from outside with the window hidden: nobody could answer the card
     // usually already fetched (hover, game page): otherwise wait 350 ms at most, then play anyway
     const st = await within(devFetch(), 350);
     if (devWorth(st) && await devPrompt(st)) { invoke('dev_kill', { keys: devKeys(st) }).catch(() => {}); DEV.at = 0; toast(T('Arrêt des serveurs de dev…', 'Stopping dev servers…')); }
@@ -1214,6 +1216,7 @@ async function launch(g, el) {
   catch (err) {
     if (String(err) === 'exe-changed') {
       // the exe was replaced since it was added: never elevate it silently
+      if (cli) invoke('show_window').catch(() => {}); // the question needs a visible window
       if (!(await askConfirm(T(`L'exe de ${g.name} a changé depuis son ajout. Le lancer en admin ?`, `${g.name}'s exe changed since it was added. Run it as admin?`), T('Lancer en admin', 'Run as admin')))) return;
       try { await invoke('launch', { id: g.id, confirm: true }); toast(`${g.name}…`); } catch (e2) { toast(String(e2) === 'uac-refused' ? T('Lancement annulé : droits admin refusés', 'Launch cancelled: admin rights refused') : String(e2)); }
       return;
@@ -1357,6 +1360,16 @@ document.addEventListener('click', async (e) => {
       return;
     }
     case 'editgame': S.menu = null; openEdit(g.id); return;
+    case 'pick-open': openPick(); return;
+    case 'pick-next': pickNext(); renderModal(); setTimeout(() => $('[data-act="pick-play"]')?.focus(), 30); return;
+    case 'pick-skip': {
+      const id = S.pick?.game?.id; if (!id) return;
+      S.user.pickSkip = [...new Set([...(S.user.pickSkip || []), id])]; saveUser();
+      pickNext(); renderModal(); setTimeout(() => $('[data-act="pick-play"]')?.focus(), 30); return;
+    }
+    case 'pick-reset': S.user.pickSkip = []; saveUser(); pickNext(); renderModal(); return;
+    case 'pick-play': { const pg = S.pick?.game; S.modal = null; renderModal(); launch(pg, el); return; }
+    case 'pick-page': { const id = S.pick?.game?.id; S.modal = null; renderModal(); if (id) select(id); return; }
     case 'removegame': await invoke('remove_custom', { id: g.id }); S.games = S.games.filter((x) => x.id !== g.id); toast('Jeu retiré'); goHome(); return;
     case 'eg-search': {
       const q = $('#eg-q').value.trim(); S.edit.name = $('#eg-name').value; S.edit.q = q;
@@ -1489,6 +1502,8 @@ document.addEventListener('change', async (e) => {
   if (t.dataset.pref) { S.user[t.dataset.pref] = t.checked; saveUser(); }
   if (t.dataset.lp === 'big') setBig(t.checked);
   else if (t.dataset.lp) { P[t.dataset.lp] = t.checked; savePrefs(); render(); }
+  if (t.dataset.pickopt) { S.user.pickUninstalled = t.checked; saveUser(); pickNext(); renderModal(); }
+  if (t.id === 'pick-tag') { S.pick.tag = t.value; pickNext(); renderModal(); }
   if (t.id === 'acc-pick') { P.accentFixed = t.value; savePrefs(); renderModal(); render(); }
   if (t.id === 'wp-game') { P.wpGame = t.value; savePrefs(); if (S.view === 'home') renderHome(); }
   if (t.id === 'wp-file' && t.files[0]) {
@@ -1498,6 +1513,66 @@ document.addEventListener('change', async (e) => {
     catch (err) { $('#wp-err').textContent = String(err); }
   }
 });
+
+// ---------- "What should I play?" ----------
+
+const pickSeen = () => { try { return new Set(JSON.parse(localStorage.getItem('pickSeen') || '[]')); } catch { return new Set(); } };
+const pickOpts = () => ({ isGame, skip: S.user.pickSkip || [], uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
+function pickNext() {
+  const r = choose(S.games, pickOpts(), pickSeen());
+  S.pick = { ...r, tag: S.pick?.tag || '' };
+  try { localStorage.setItem('pickSeen', JSON.stringify([...r.seen].slice(-3000))); } catch { /* ignore */ }
+}
+function openPick() {
+  S.menu = null; S.sub = null; S.pick = { tag: '' };
+  pickNext();
+  S.modal = 'pick'; renderModal();
+  setTimeout(() => $('[data-act="pick-play"]')?.focus(), 30);
+}
+/** "5 months", "12 days": how long a game has been left alone. */
+function idle(ts) {
+  if (!ts) return '';
+  const d = Math.max(1, Math.floor((Date.now() / 1000 - ts) / 86400));
+  if (d < 60) return T(`${d} jours`, `${d} day${d > 1 ? 's' : ''}`);
+  const m = Math.floor(d / 30);
+  return T(`${m} mois`, `${m} months`);
+}
+function pickHtml() {
+  const p = S.pick, u = S.user, g = p.game, skipN = (u.pickSkip || []).length;
+  const tags = genres(S.games, { ...pickOpts(), tag: '' });
+  const foot = `<div class="pick-foot">
+      <label class="tgl"><input type="checkbox" data-pickopt="1" ${u.pickUninstalled ? 'checked' : ''}><span class="sw"></span><span><b>${esc(T('Inclure les jeux non installés', 'Include games that are not installed'))}</b></span></label>
+      ${tags.length ? `<select id="pick-tag" class="sel" aria-label="${esc(T('Genre', 'Genre'))}"><option value="">${esc(T('Tous les genres', 'Any genre'))}</option>${tags.map((t) => `<option value="${esc(t)}" ${t === p.tag ? 'selected' : ''}>${esc(X(lbl(t)))}</option>`).join('')}</select>` : ''}
+      ${skipN ? `<span>${esc(T(`${skipN} jeu(x) écarté(s)`, `${skipN} game${skipN > 1 ? 's' : ''} ruled out`))} · <button class="alink" style="min-height:0;display:inline" data-act="pick-reset">${esc(T('Tout reproposer', 'Suggest them again'))}</button></span>` : ''}
+    </div>`;
+  let body;
+  if (!g) {
+    const msg = p.empty === 'skipped' ? T('Tu as écarté tous les jeux possibles. Remets-les dans la liste pour en voir de nouveau.', 'You have ruled out every game that could be suggested. Put them back to see them again.')
+      : p.tag ? T('Aucun jeu de ce genre à proposer.', 'No game of that genre to suggest.')
+        : T('Rien à proposer pour l\'instant : ajoute des jeux, ou inclus ceux qui ne sont pas installés.', 'Nothing to suggest yet: add some games, or include the ones that are not installed.');
+    body = `<p class="muted pick-empty">${esc(msg)}</p>`;
+  } else {
+    const why = p.why === 'new' ? T('Jamais lancé', 'Never launched')
+      : p.why === 'barely' ? T(`À peine joué · ${g.playtimeMin} min`, `Barely played · ${g.playtimeMin} min`)
+        : `${g.lastPlayed ? T(`Pas joué depuis ${idle(g.lastPlayed)}`, `Not played in ${idle(g.lastPlayed)}`) : T('Pas joué récemment', 'Not played lately')} · ${fmtH(g.playtimeMin)}`;
+    body = `<div class="pick-body">
+      <button class="cov pick-cov" data-act="pick-page" aria-label="${esc(g.name)}" style="--g:${g.accent || '#000'}"><span class="art" style="background:${g.deep || '#1A1A20'}"><span class="ph">${esc(g.name)}</span>${g.cover ? `<img src="${esc(coverSrc(g))}" alt="" data-err="remove">` : ''}</span></button>
+      <div class="pick-info">
+        <h2 class="nm">${esc(g.name)}</h2>
+        <div class="tags"><span class="tag glass">${SRC[g.source]}</span>${g.installed ? '' : `<span class="tag glass">${esc(T('Non installé', 'Not installed'))}</span>`}${g.tags.slice(0, 3).map((t) => `<span class="tag glass" style="color:${catColor(t)}">${esc(lbl(t))}</span>`).join('')}</div>
+        <span class="pick-why" data-notr>${esc(why)}</span>
+        ${S.memos[g.id] ? `<span class="muted memo" data-notr>✎ ${esc(S.memos[g.id])}</span>` : ''}
+        <div class="pick-btns" data-notr>
+          <button class="btn2 pri" data-act="pick-play">${esc(g.installed ? T('Jouer', 'Play') : T('Installer', 'Install'))}</button>
+          <button class="btn2" data-act="pick-next">${esc(T('Un autre', 'Another one'))}</button>
+          <button class="btn2" data-act="pick-skip" title="${esc(T('Ne plus me le proposer', 'Never suggest it again'))}">${esc(T('Pas celui-là', 'Not this one'))}</button>
+        </div>
+      </div></div>`;
+  }
+  return `<div class="overlay" data-act="close-modal"><div class="dialog solid pick" role="dialog" aria-modal="true" aria-label="${esc(T('À quoi je joue ?', 'What should I play?'))}" style="--a:${g?.accent || 'var(--a)'}">
+    <div class="pick-head"><h3 data-notr>${esc(T('À quoi je joue ?', 'What should I play?'))}</h3><button class="ibtn glass" data-act="close-modal" aria-label="${esc(T('Fermer', 'Close'))}">✕</button></div>
+    ${body}${foot}</div></div>`;
+}
 
 // ---------- Ctrl+K palette: games and commands, fuzzy ----------
 
@@ -1515,6 +1590,7 @@ function commands() {
     { t: T('Bibliothèque', 'Library'), k: 'Échap', run: goHome },
     { t: T('Rechercher dans la bibliothèque', 'Search the library'), k: 'Ctrl F', run: focusSearch },
     { t: T('Actualiser la bibliothèque', 'Refresh the library'), k: 'F5', run: () => refresh() },
+    { t: T('À quoi je joue ?', 'What should I play?'), run: openPick },
     { t: T('Statistiques', 'Stats'), run: () => act('stats') },
     { t: T('Panthéon (jeux à 100 %)', 'Hall of Fame (100% games)'), run: () => act('trophy') },
     { t: T('Jeux gratuits de la semaine', 'Free games this week'), run: () => act('menu', { menu: 'free' }) },
@@ -1687,6 +1763,13 @@ function onLibrary(list) {
   render();
   if (P.big) getCurrentWindow().setFullscreen(true).catch(() => {});
   await listen('library', (e) => onLibrary(e.payload));
+  const onCli = (c) => {
+    if (c.pick) { openPick(); return; }
+    const g = c.play && S.games.find((x) => x.id === c.play); // only games of the library, never a path or a command
+    if (g) launch(g, null, true); else toast(T('Jeu introuvable', 'Game not found'));
+  };
+  await listen('cli', (e) => onCli(e.payload));
+  for (const c of await invoke('take_cli').catch(() => [])) onCli(c);
   await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') renderGame(); });
   await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });
   loadVigie();

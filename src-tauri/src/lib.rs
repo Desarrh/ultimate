@@ -147,6 +147,10 @@ async fn refresh(app: AppHandle, force: Option<bool>) -> Result<usize, String> {
 
 async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     let st = app.state::<AppState>();
+    // test sandbox with an invented library (demo-library.json): never scan the real launchers
+    if vigie::sandbox().is_some_and(|d| d.join("demo-library.json").is_file()) {
+        return Ok(st.lib.lock().unwrap().len());
+    }
     let http = st.http.clone();
     let mut scanned = tauri::async_runtime::spawn_blocking(scan::scan_all).await.map_err(|e| e.to_string())?;
     scanned.extend(custom_games(&st));
@@ -1086,6 +1090,9 @@ pub struct User {
     tuning: HashMap<String, serde_json::Value>,
     /// fingerprint of the exe of games run as admin outside the hand-added ones (GOG)
     admin_fp: HashMap<String, String>,
+    /// "What to play?": games never to suggest again, and whether not installed games may be suggested
+    pick_skip: Vec<String>,
+    pick_uninstalled: bool,
 }
 /// Language when none was picked in Settings: the Windows regional format first (a PC can have an
 /// English interface and French formats), then the interface language, then English.
@@ -1109,7 +1116,7 @@ fn pick_lang(locale: &str, ui: u16) -> &'static str {
 }
 impl Default for User {
     fn default() -> Self {
-        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: system_lang().into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new() }
+        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: system_lang().into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new(), pick_skip: vec![], pick_uninstalled: false }
     }
 }
 
@@ -1546,7 +1553,128 @@ fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+// ---------- command line: `--play <id>`, `--pick` ----------
+
+/// What other apps (Launcher…) can ask on the command line. The marker below tells them which ones
+/// this exe knows: they read it from the file like `VigieCli` (UTF-16 key, NUL, UTF-16 value).
+#[derive(Debug, PartialEq, Clone)]
+enum Cli {
+    /// run a library game exactly like its Play button
+    Play(String),
+    /// open "What to play?"
+    Pick,
+}
+
+const fn utf16<const N: usize>(s: &str) -> [u16; N] {
+    let b = s.as_bytes();
+    let mut o = [0u16; N];
+    let mut i = 0;
+    while i < b.len() {
+        o[i] = b[i] as u16;
+        i += 1;
+    }
+    o
+}
+#[used]
+static CLI_MARK: [u16; 40] = utf16("UltimateCli\0play pick");
+
+/// `args` as given to the process (first one = the exe). Only library ids are ever played: the id is
+/// looked up in the library, never run.
+fn parse_cli(args: &[String]) -> Result<Option<Cli>, String> {
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--play" => {
+                let id = it.next().ok_or("--play needs a game id")?;
+                if id.is_empty() || id.len() > 200 || id.starts_with("--") || id.chars().any(|c| c.is_control()) {
+                    return Err("bad game id".into());
+                }
+                return Ok(Some(Cli::Play(id.clone())));
+            }
+            "--pick" => return Ok(Some(Cli::Pick)),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Commands waiting for the page (cold start), or sent live once it asked for them.
+static CLI_Q: Mutex<(bool, Vec<Cli>)> = Mutex::new((false, Vec::new()));
+
+fn deliver(app: &AppHandle, c: Cli) {
+    let mut q = CLI_Q.lock().unwrap();
+    if !q.0 {
+        q.1.push(c);
+        return;
+    }
+    let _ = app.emit("cli", cli_json(&c));
+}
+fn cli_json(c: &Cli) -> serde_json::Value {
+    match c {
+        Cli::Play(id) => serde_json::json!({ "play": id }),
+        Cli::Pick => serde_json::json!({ "pick": true }),
+    }
+}
+
+/// The page calls this once its "cli" listener is set: returns what arrived before, then live events flow.
+#[tauri::command]
+fn take_cli() -> Vec<serde_json::Value> {
+    let mut q = CLI_Q.lock().unwrap();
+    q.0 = true;
+    std::mem::take(&mut q.1).iter().map(cli_json).collect()
+}
+
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    show_main(&app);
+}
+
+/// A second `Ultimate.exe` start: its command line, handled here. A play request never opens the window.
+fn on_second_start(app: &AppHandle, args: &[String]) {
+    match parse_cli(args) {
+        Ok(Some(Cli::Play(id))) => {
+            if app.state::<AppState>().lib.lock().unwrap().iter().any(|g| g.id == id) {
+                deliver(app, Cli::Play(id));
+            }
+        }
+        Ok(Some(Cli::Pick)) => {
+            show_main(app);
+            deliver(app, Cli::Pick);
+        }
+        _ => show_main(app),
+    }
+}
+
+/// Test sandbox only: a data folder of its own (`ULTIMATE_TEST_DATA`), e.g. one with an invented library.
+fn test_data_dir() -> Option<PathBuf> {
+    vigie::sandbox()?;
+    std::env::var_os("ULTIMATE_TEST_DATA").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Exit code 2 (nothing started) for a bad command line or a game that is not in the library, before
+/// anything else runs: the caller sees it at once, also when another Ultimate already runs.
+fn check_cli(args: &[String], data_dir: &std::path::Path) -> Option<Cli> {
+    match parse_cli(args) {
+        Ok(Some(Cli::Play(id))) => {
+            let lib: Vec<Game> = load(&data_dir.join("library.json"));
+            if !lib.iter().any(|g| g.id == id) {
+                eprintln!("Ultimate: unknown game id");
+                std::process::exit(2);
+            }
+            Some(Cli::Play(id))
+        }
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Ultimate: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn show_main(app: &AppHandle) {
+    if vigie::sandbox().is_some() {
+        return; // automated test: the window stays invisible
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -1577,10 +1705,16 @@ fn tray_menu(app: &AppHandle, fr: bool) -> tauri::Result<tauri::menu::Menu<tauri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let hidden = std::env::args().any(|a| a == "--hidden");
+    let args: Vec<String> = std::env::args().collect();
+    let ctx = tauri::generate_context!();
+    std::hint::black_box(&CLI_MARK);
+    let data_dir = test_data_dir().unwrap_or_else(|| std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(&ctx.config().identifier));
+    let cli = check_cli(&args, &data_dir);
+    // a play request starts Ultimate in the tray, like a start with Windows
+    let hidden = args.iter().any(|a| a == "--hidden") || matches!(cli, Some(Cli::Play(_)));
     close_stale_instances();
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| on_second_start(app, &args)))
         // the page needs it before its first render
         .plugin(tauri::plugin::Builder::<tauri::Wry>::new("syslang").js_init_script(format!("window.__SYS_LANG__ = '{}';", system_lang())).build())
         .plugin(tauri_plugin_notification::init())
@@ -1611,7 +1745,7 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = match test_data_dir() { Some(d) => d, None => app.path().app_data_dir()? };
             fs::create_dir_all(&dir)?;
             let lib: Vec<Game> = load(&dir.join("library.json"));
             let memos: HashMap<String, String> = load(&dir.join("memos.json"));
@@ -1648,17 +1782,19 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            if hidden {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
-                }
+            // the window is created invisible: no flash when Ultimate starts for a game or in the tray
+            if !hidden && vigie::sandbox().is_none() {
+                show_main(app.handle());
+            }
+            if let Some(c) = cli {
+                deliver(app.handle(), c);
             }
             tauri::async_runtime::spawn(watch_deals(app.handle().clone()));
             watch_pc(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_history, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, test_mode, hw_info, game_settings, apply_settings, restore_settings])
-        .run(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_history, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, test_mode, hw_info, game_settings, apply_settings, restore_settings])
+        .run(ctx)
         .expect("erreur au lancement");
 }
 
@@ -1671,6 +1807,19 @@ mod tests {
         assert_eq!(super::pick_lang("de-DE", 0x040c), "fr");
         assert_eq!(super::pick_lang("de-DE", 0x0407), "en");
         assert_eq!(super::pick_lang("", 0x0409), "en");
+    }
+
+    #[test]
+    fn command_line() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::parse_cli(&a(&["u.exe"])), Ok(None));
+        assert_eq!(super::parse_cli(&a(&["u.exe", "--hidden"])), Ok(None));
+        assert_eq!(super::parse_cli(&a(&["u.exe", "--pick"])), Ok(Some(super::Cli::Pick)));
+        assert_eq!(super::parse_cli(&a(&["u.exe", "--play", "steam:620"])), Ok(Some(super::Cli::Play("steam:620".into()))));
+        assert!(super::parse_cli(&a(&["u.exe", "--play"])).is_err());
+        assert!(super::parse_cli(&a(&["u.exe", "--play", ""])).is_err());
+        assert!(super::parse_cli(&a(&["u.exe", "--play", "--pick"])).is_err());
+        assert!(super::parse_cli(&a(&["u.exe", "--play", "a\nb"])).is_err());
     }
 
     #[test]

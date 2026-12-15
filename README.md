@@ -31,6 +31,7 @@ Updates install from inside the app in one click (signed packages).
 
 - **Unified library** — installed and owned games from Steam, Epic Games and GOG, plus anything you add by `.exe` or shortcut.
 - **Fuzzy search & command palette** — typos, initials ("bg3") and accents are fine, inline completion, Enter plays the first match; `Ctrl+K` opens a palette of games and commands.
+- **What should I play?** — one click suggests a game you have never launched (or barely): *Play*, *Another one*, or *Not this one* (never suggested again, reversible). Installed games first, no repeats until all were seen, optional genre filter.
 - **Run as admin** — games added by `.exe` start elevated by default (some need it), switchable per game; Ultimate itself never asks for admin rights.
 - **Game mode (optional)** — with Lookout (a companion task manager, formerly Vigie) installed, frees RAM before you play and restores everything after, and offers to stop dev servers, Docker or WSL first.
 - **Automatic collections** — Souls-like, Survival, Roguelite, Co-op… built from Steam user tags; add your own collections and favorites.
@@ -62,6 +63,17 @@ Updates install from inside the app in one click (signed packages).
 <td align="center">Hall of Fame</td>
 </tr>
 </table>
+
+## Command line
+
+Other apps can drive Ultimate (it is told apart by the `UltimateCli` marker in the exe's version resource, value `play pick`):
+
+| Command | Does |
+|---|---|
+| `Ultimate.exe --play <id>` | Runs a library game exactly like its *Play* button (game mode and time tracking included). If Ultimate already runs in the background, its window stays closed; otherwise it starts in the tray. Exit code **2**, nothing started, when the id is not in the library. Only library ids are accepted, never a path or a command. |
+| `Ultimate.exe --pick` | Opens the window on *What should I play?* |
+
+<p align="center"><img src="docs/screenshots/what-to-play.png" alt="What should I play?" width="760"></p>
 
 ## Language
 

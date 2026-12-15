@@ -505,3 +505,18 @@ body.nomotion main { animation: none; }
 .tn-act .btn2[disabled] { opacity: .5; cursor: default; }
 .memhint { display: block; margin-top: -6px; font-size: 13px; color: #FFB020; }
 .memhint[hidden] { display: none; }
+
+/* "What should I play?" */
+.pick { width: min(660px, 100%); }
+.pick-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pick-body { display: flex; gap: 26px; align-items: flex-start; }
+.pick-cov { flex: none; width: 200px; }
+.pick-cov:hover .art { transform: translateY(-4px); }
+.pick-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: 1; }
+.pick-info h2 { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 30px; line-height: 1.05; overflow-wrap: anywhere; }
+.pick-why { color: var(--a); font-weight: 600; font-size: 15px; }
+.pick-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.pick-empty { margin: 0; padding: 18px 0; line-height: 1.5; }
+.pick-foot { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; font-size: 13px; color: var(--muted); border-top: 1px solid rgba(255,255,255,.08); padding-top: 18px; }
+.pick-foot .tgl { color: #E8E8EC; }
+#pick-btn { height: 46px; }

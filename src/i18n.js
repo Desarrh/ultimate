@@ -6,6 +6,8 @@ export const LANG = (() => { try { return localStorage.getItem('lang') || system
 export const LOCALE = LANG === 'en' ? 'en-US' : 'fr-FR';
 export const T = (fr, en) => (LANG === 'en' ? en : fr);
 export const dec = (x, d = 1) => (Number.isInteger(+x) ? String(x) : (+x).toFixed(d).replace('.', LANG === 'en' ? '.' : ','));
+/** A French text of the interface in the current language (for places the DOM translation skips, like <option>). */
+export const X = (fr) => (LANG === 'en' ? EN[fr] ?? fr : fr);
 export function setLang(l) { try { localStorage.setItem('lang', l); } catch { /* ignore */ } location.reload(); }
 
 // French (as written in the UI) -> English
@@ -74,6 +76,7 @@ const EN = {
   Actualiser: 'Refresh', 'Jeux gratuits de la semaine': 'Free games this week', 'Jeux gratuits': 'Free games', MAJ: 'UPDATE', Filtrer: 'Filter',
   'Ajouter aux favoris': 'Add to favorites', 'Chargement…': 'Loading…', 'Vérification…': 'Checking…', 'Connexion…': 'Signing in…', 'Recherche…': 'Checking…',
   Autre: 'Other', Code: 'Code',
+  'À quoi je joue ?': 'What should I play?',
   // errors from the Rust side
   'Succès caché': 'Hidden achievement', 'Connexion Epic refusée': 'Epic sign-in failed', "Liste d'amis inaccessible (profil privé ?)": "Can't load your friends list (private profile?)",
   'Liste de souhaits inaccessible': "Can't load your wishlist", "Aucune sauvegarde d'Ultimate": 'No Ultimate backup found', 'Jeu non pris en charge': 'Game not supported',
