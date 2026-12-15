@@ -533,3 +533,8 @@ body.sh.exact h2, body.sh.exact .home-head h1, body.sh.exact .title { text-shado
 body.sh.exact.wp .home-head .sub, body.sh.exact.wp .sec-head .muted { background: none; padding: 0; }
 body.sh-clear .glass, body.sh-clear .solid { border-color: transparent; box-shadow: none; }
 body.sh .resume, body.sh .ghero { color: #fff; --fg: #fff; --fg2: rgba(255,255,255,.86); --ink: 255,255,255; --muted: #B8B8C0; --muted2: #8A8A94; }
+/* titles that sit on the shared background image: each on a small frosted panel, like the other panels */
+body.sh.wp .home-head > div:first-child, body.sh.wp .cols-head > div:first-child, body.sh.wp .sec-head > div:first-child {
+  background: rgba(var(--paper), var(--ga)); backdrop-filter: blur(var(--gb)); border: 1px solid var(--line);
+  border-radius: calc(16px * var(--rk)); padding: 10px 18px; }
+body.sh-clear.wp .home-head > div:first-child, body.sh-clear.wp .cols-head > div:first-child, body.sh-clear.wp .sec-head > div:first-child { border-color: transparent; }
