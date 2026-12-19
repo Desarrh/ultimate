@@ -8,9 +8,9 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
-import { choose, genres } from './pick.js';
+import { choose, eligible, genres } from './pick.js';
 import { groupCopies } from './copies.js';
-import { STATUSES, matchStatus } from './plan.js';
+import { STATUSES, addDays, chooseFor, matchStatus, pace, schedule } from './plan.js';
 import { calendar } from './recap.js';
 import { resolve as resolveShared } from './shared.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
@@ -145,6 +145,34 @@ function viewBar() {
     ${S.vn ? `<button class="vw act" data-act="view-del">${esc(T('Supprimer la vue', 'Delete view'))}</button>`
       : `<button class="vw act" data-act="view-new" title="${esc(T('Garder ces filtres et ce tri', 'Keep these filters and this sort'))}">+ ${esc(T('Enregistrer la vue', 'Save view'))}</button>`}
   </div>`;
+}
+
+// ---------- "play next" queue ----------
+const queue = () => [...new Set((S.user.queue || []).map((id) => byId(id)).filter(Boolean))];
+const inQueue = (g) => ids(g).some((x) => (S.user.queue || []).includes(x));
+/** Average durations by game shown, whichever copy they were asked for. */
+const durations = () => Object.fromEntries(Object.entries(S.hltb).filter(([, h]) => h && !h.err).map(([id, h]) => [byId(id)?.id || id, h]));
+/** Hours a week: the user's figure, else measured over four weeks. */
+const weekHours = () => S.user.weekHours ?? Math.round(pace(S.days) * 7 / 6) / 10;
+function setQueue(list) { S.user.queue = list.map((g) => g.id); saveUser(); }
+const roughH = (h) => (h < 10 ? `${dec(Math.round(h * 2) / 2)} h` : `${Math.round(h)} h`);
+function queueBox() {
+  const q = queue();
+  if (!q.length) return '';
+  const wh = weekHours(), rows = schedule(q, { hltb: durations(), status: stat, perDay: wh * 60 / 7 });
+  const far = (d) => d - Date.now() > 300 * 86400000;
+  const shown = S.qAll ? rows : rows.slice(0, 5);
+  const when = (x) => (x.end ? `${T('fini vers le', 'done around')} ${x.end.toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', ...(far(x.end) ? { year: 'numeric' } : {}) })}` : '');
+  return `<section class="nextq glass" data-notr>
+    <div class="nq-head"><h2>${esc(T('À jouer ensuite', 'Play next'))}</h2>
+      <label class="nq-pace">${esc(T('Heures par semaine', 'Hours a week'))}<input id="wk-h" type="number" min="0" max="100" step="0.5" value="${wh}"></label>
+      <span class="muted">${esc(S.user.weekHours == null ? T('mesuré sur 4 semaines', 'measured over 4 weeks') : '')}${S.user.weekHours != null ? `<button class="alink" data-act="wk-auto" style="min-height:0">${esc(T('Reprendre la mesure', 'Use the measured pace'))}</button>` : ''}</span></div>
+    <ol>${shown.map((x, i) => `<li><span class="nq-n">${i + 1}</span>
+      <button class="nq-g" data-act="sel" data-id="${esc(x.g.id)}">${x.g.cover ? `<img src="${esc(th(x.g.cover, 80))}" alt="" data-err="remove">` : ''}<b>${esc(x.g.name)}</b></button>
+      <span class="nq-l">${x.left !== null ? `${esc(T('reste', ''))} ~${esc(roughH(x.left))}${T('', ' left')}` : stat(x.g) === 'endless' ? esc(T('sans fin', 'endless')) : esc(T('durée inconnue', 'unknown length'))}</span><span class="nq-d">${esc(when(x))}</span>
+      <span class="nq-b"><button class="ibtn" data-act="q-up" data-v="${i}" ${i ? '' : 'disabled'} aria-label="${esc(T('Monter', 'Move up'))}">${I('<path d="M6 15l6-6 6 6"/>', 16)}</button><button class="ibtn" data-act="q-down" data-v="${i}" ${i < q.length - 1 ? '' : 'disabled'} aria-label="${esc(T('Descendre', 'Move down'))}">${I('<path d="M6 9l6 6 6-6"/>', 16)}</button><button class="ibtn" data-act="q-del" data-v="${i}" aria-label="${esc(T('Retirer', 'Remove'))}">${I('<path d="M6 6l12 12M18 6L6 18"/>', 16)}</button></span></li>`).join('')}</ol>
+    ${rows.length > 5 ? `<button class="alink" data-act="q-all">${esc(S.qAll ? T('Réduire', 'Show less') : T(`Tout voir (${rows.length})`, `Show all (${rows.length})`))}</button>` : ''}
+  </section>`;
 }
 
 const cur = () => byId(S.sel) || null;
@@ -557,6 +585,7 @@ function optsSlot() {
   sm.innerHTML = S.menu === 'status' ? `<div class="menu solid" role="menu" style="left:0;top:72px">
     ${STATUSES.map((k) => `<button class="mi" role="menuitemradio" aria-checked="${stat(g) === k}" data-act="status" data-v="${k}"><span class="cdot" style="background:${ST[k][1]}"></span>${esc(ST[k][0])}${stat(g) === k ? icon.check : ''}</button>`).join('')}
     ${stat(g) ? `<div class="sep"></div><button class="mi" data-act="status" data-v="">${esc(T('Aucun statut', 'No status'))}</button>` : ''}
+    <div class="sep"></div><button class="mi" data-act="q-tog">${inQueue(g) ? esc(T('Retirer de « À jouer ensuite »', 'Remove from Play next')) : esc(T('Ajouter à « À jouer ensuite »', 'Add to Play next'))}</button>
   </div>` : '';
 }
 /** Menus only: never re-render the page behind them (no layout jump). */
@@ -630,6 +659,8 @@ function paintHome() {
         <span class="play sm go" data-act="play-id" data-id="${esc(last.id)}" style="background:${last.accent}">${last.installed ? icon.play + 'Jouer' : icon.dl + 'Installer'}</span>
       </span>
     </button>` : ''}
+
+    ${queueBox()}
 
     <section class="cols-wrap">
       <div class="cols-head"><div><h2>Collections</h2></div>
@@ -800,7 +831,6 @@ function hltbCard(g) {
 }
 async function ensureHltb(g) {
   if (!g || S.hltb[g.id] !== undefined || isSoft(g)) return;
-  S.hltb[g.id] = undefined;
   try { S.hltb[g.id] = await invoke('hltb', { id: g.id }); } catch (e) { S.hltb[g.id] = { err: String(e) }; }
   if (S.view === 'game' && S.sel === g.id) renderGame();
 }
@@ -1319,7 +1349,7 @@ async function refresh(force = false) {
   loadActivity();
 }
 /** Minutes per day and per game (activity.rs). */
-const loadActivity = () => invoke('get_activity').then((d) => { S.days = d || {}; if (S.view === 'stats') renderStats(); }).catch(() => {});
+const loadActivity = () => invoke('get_activity').then((d) => { S.days = d || {}; if (S.view === 'stats') renderStats(); else S.homeDirty = true; }).catch(() => {});
 
 async function saveMemo() {
   const g = cur(); const ta = $('#memo-ta'); if (!g || !ta) return;
@@ -1417,6 +1447,16 @@ document.addEventListener('click', async (e) => {
       toggleIn(c.ids, g);
       saveUser(); optsSlot(); return;
     }
+    case 'q-tog': {
+      const on = !inQueue(g), all = ids(g);
+      S.user.queue = [...(S.user.queue || []).filter((x) => !all.includes(x)), ...(on ? [g.id] : [])];
+      saveUser(); S.menu = null; ensureHltb(g); toast(on ? T('Ajouté à « À jouer ensuite »', 'Added to Play next') : T('Retiré de la file', 'Removed from the queue')); renderGame(); return;
+    }
+    case 'q-up': case 'q-down': { const q = queue(), i = +v, j = i + (el.dataset.act === 'q-up' ? -1 : 1); if (!q[j]) return; [q[i], q[j]] = [q[j], q[i]]; setQueue(q); renderHome(); return; }
+    case 'q-del': setQueue(queue().filter((_, i) => i !== +v)); renderHome(); return;
+    case 'q-all': S.qAll = !S.qAll; renderHome(); return;
+    case 'wk-auto': S.user.weekHours = null; saveUser(); renderHome(); return;
+    case 'pick-time': S.pick.time = +v; S.pick.seen = new Set(); pickNext(); renderModal(); return;
     case 'copy': {
       const all = ids(g); if (g.id === v) return;
       S.user.prefCopies = [...(S.user.prefCopies || []).filter((x) => !all.includes(x)), v];
@@ -1660,6 +1700,7 @@ document.addEventListener('change', async (e) => {
   if (t.dataset.pref) { S.user[t.dataset.pref] = t.checked; saveUser(); }
   if (t.dataset.lp === 'big') setBig(t.checked);
   else if (t.dataset.lp) { P[t.dataset.lp] = t.checked; savePrefs(); render(); }
+  if (t.id === 'wk-h') { const h = parseFloat(t.value); S.user.weekHours = h >= 0 ? Math.min(h, 100) : null; saveUser(); renderHome(); }
   if (t.dataset.pickopt) { S.user.pickUninstalled = t.checked; saveUser(); pickNext(); renderModal(); }
   if (t.id === 'pick-tag') { S.pick.tag = t.value; pickNext(); renderModal(); }
   if (t.id === 'acc-pick') { P.accentFixed = t.value; savePrefs(); renderModal(); render(); }
@@ -1675,10 +1716,25 @@ document.addEventListener('change', async (e) => {
 // ---------- "What should I play?" ----------
 
 const pickSeen = () => { try { return new Set(JSON.parse(localStorage.getItem('pickSeen') || '[]')); } catch { return new Set(); } };
-const pickOpts = () => ({ isGame, skip: (S.user.pickSkip || []).map((id) => byId(id)?.id || id), uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
+/** Nothing finished nor dropped is suggested. */
+const pickOpts = () => ({ isGame: (g) => isGame(g) && !['done', 'dropped'].includes(stat(g)), skip: (S.user.pickSkip || []).map((id) => byId(id)?.id || id), uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
+const TIMES = [[0, T('Peu importe', 'Any')], [30, '30 min'], [60, '1 h'], [120, '2 h'], [240, T('Une soirée', 'An evening')]];
+function fitTxt(g, f) {
+  if (f.why === 'finish') return T(`Il te reste environ ${roughH(f.left)} : tu peux le finir d'un coup`, `About ${roughH(f.left)} left: you can finish it in one go`);
+  if (f.why === 'short') return T(`${X(f.tag)} : se joue en parties courtes`, `${X(f.tag)}: good in short runs`);
+  if (f.why === 'long') return T(`${X(f.tag)} : mérite une longue soirée`, `${X(f.tag)}: worth a long evening`);
+  return T('Convient au temps que tu as', 'Fits the time you have');
+}
 function pickNext() {
+  const { tag = '', time = 0, seen = new Set() } = S.pick || {};
+  if (time) {
+    const r = chooseFor(eligible(S.games, pickOpts()), { hltb: durations(), status: stat, queue: queue().map((g) => g.id), min: time }, seen);
+    S.pick = { ...r, why: r.game && fitTxt(r.game, r.fit), empty: 'time', tag, time, seen };
+    return;
+  }
   const r = choose(S.games, pickOpts(), pickSeen());
-  S.pick = { ...r, tag: S.pick?.tag || '' };
+  S.pick = { ...r, tag };
+  delete S.pick.seen;
   try { localStorage.setItem('pickSeen', JSON.stringify([...r.seen].slice(-3000))); } catch { /* ignore */ }
 }
 function openPick() {
@@ -1705,12 +1761,13 @@ function pickHtml() {
     </div>`;
   let body;
   if (!g) {
-    const msg = p.empty === 'skipped' ? T('Tu as écarté tous les jeux possibles. Remets-les dans la liste pour en voir de nouveau.', 'You have ruled out every game that could be suggested. Put them back to see them again.')
+    const msg = p.empty === 'time' ? T('Aucun jeu ne va bien avec ce temps-là. Essaie une autre durée.', 'No game fits that much time. Try another length.')
+      : p.empty === 'skipped' ? T('Tu as écarté tous les jeux possibles. Remets-les dans la liste pour en voir de nouveau.', 'You have ruled out every game that could be suggested. Put them back to see them again.')
       : p.tag ? T('Aucun jeu de ce genre à proposer.', 'No game of that genre to suggest.')
         : T('Rien à proposer pour l\'instant : ajoute des jeux, ou inclus ceux qui ne sont pas installés.', 'Nothing to suggest yet: add some games, or include the ones that are not installed.');
     body = `<p class="muted pick-empty">${esc(msg)}</p>`;
   } else {
-    const why = p.why === 'new' ? T('Jamais lancé', 'Never launched')
+    const why = p.time ? p.why : p.why === 'new' ? T('Jamais lancé', 'Never launched')
       : p.why === 'barely' ? T(`À peine joué · ${g.playtimeMin} min`, `Barely played · ${g.playtimeMin} min`)
         : `${g.lastPlayed ? T(`Pas joué depuis ${idle(g.lastPlayed)}`, `Not played in ${idle(g.lastPlayed)}`) : T('Pas joué récemment', 'Not played lately')} · ${fmtH(g.playtimeMin)}`;
     body = `<div class="pick-body">
@@ -1729,6 +1786,7 @@ function pickHtml() {
   }
   return `<div class="overlay" data-act="close-modal"><div class="dialog solid pick" role="dialog" aria-modal="true" aria-label="${esc(T('À quoi je joue ?', 'What should I play?'))}" style="--a:${g?.accent || 'var(--a)'}">
     <div class="pick-head"><h3 data-notr>${esc(T('À quoi je joue ?', 'What should I play?'))}</h3><button class="ibtn glass" data-act="close-modal" aria-label="${esc(T('Fermer', 'Close'))}">✕</button></div>
+    <div class="pick-time" data-notr><span>${esc(T('J\'ai', 'I have'))}</span><div class="fseg glass" role="radiogroup" aria-label="${esc(T('Temps libre', 'Free time'))}">${TIMES.map(([k, l]) => `<button role="radio" data-act="pick-time" data-v="${k}" aria-checked="${(p.time || 0) === k}" aria-pressed="${(p.time || 0) === k}">${esc(l)}</button>`).join('')}</div></div>
     ${body}${foot}</div></div>`;
 }
 
@@ -1929,6 +1987,7 @@ function onLibrary(list) {
 
 (async () => {
   const [lib, memos, achsum, user, boot] = await Promise.all([invoke('get_cached'), invoke('get_memos'), invoke('get_achsum'), invoke('get_user'), invoke('boot_info')]);
+  [S.hltb, S.days] = await Promise.all([invoke('get_hltb').catch(() => ({})), invoke('get_activity').catch(() => ({}))]);
   S.memos = memos; S.achsum = achsum; S.user = { ...S.user, ...user }; S.raw = lib; regroup();
   if (S.user.lang !== LANG) { S.user.lang = LANG; saveUser(); }
   startI18n();
@@ -1959,12 +2018,13 @@ function onLibrary(list) {
   await listen('cli', (e) => onCli(e.payload));
   for (const c of await invoke('take_cli').catch(() => [])) onCli(c);
   await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') renderGame(); });
+  await listen('hltb', (e) => { S.hltb[e.payload.id] = e.payload.v; if (S.view === 'home' && queue().some((g) => ids(g).includes(e.payload.id))) renderHome(); });
   await listen('tell', (e) => toast(e.payload.msg, 8000));
   await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });
   loadVigie();
   await listen('achsum', (e) => { S.achsum = e.payload; if (S.view === 'home') onLibrary(S.raw); else S.homeDirty = true; });
   await loadAccounts();
-  if (boot.scan) refresh(); else loadActivity();
+  if (boot.scan) refresh();
   loadSocial();
   const free = (k) => (f) => { S[k] = f; renderFree(); if (S.view === 'home') renderHome(); };
   cached('free_games', free('free')); cached('steam_free_games', free('steamFree')); cached('gog_free_games', free('gogFree'));
