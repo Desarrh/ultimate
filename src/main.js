@@ -451,10 +451,10 @@ function layoutGrid() {
     host.style.height = `${Math.max(0, VG.list.length * VG.rowH - 12)}px`;
     return;
   }
-  const min = ({ S: 118, M: 150, L: 200 }[P.size] || 150) + (P.big ? 50 : 0); const gap = 20; const rowGap = 24;
+  const min = ({ S: 118, M: 150, L: 200 }[P.size] || 150) + (P.big ? 50 : 0); const gap = 20; const rowGap = 20;
   VG.cols = Math.max(1, Math.floor((W + gap) / (min + gap)));
   const itemW = (W - gap * (VG.cols - 1)) / VG.cols;
-  VG.cellH = Math.ceil(itemW * 1.5 + 8 + 22);
+  VG.cellH = Math.ceil(itemW * 1.5 + 9 + 25);
   VG.rowH = VG.cellH + rowGap;
   host.style.height = `${Math.max(0, Math.ceil(VG.list.length / VG.cols) * VG.rowH - rowGap)}px`;
 }
