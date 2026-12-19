@@ -32,13 +32,18 @@ Updates install from inside the app in one click (signed packages).
 - **Unified library** — installed and owned games from Steam, Epic Games and GOG, plus anything you add by `.exe` or shortcut.
 - **Fuzzy search & command palette** — typos, initials ("bg3") and accents are fine, inline completion, Enter plays the first match; `Ctrl+K` opens a palette of games and commands.
 - **What should I play?** — one click suggests a game you have never launched (or barely): *Play*, *Another one*, or *Not this one* (never suggested again, reversible). Installed games first, no repeats until all were seen, optional genre filter.
+- **Free time** — tell it you have 30 minutes, an hour or an evening: it picks something that fits.
+- **Play next** — an ordered queue with an estimated finish date for each game, at your own pace.
+- **Statuses & views** — playing, finished, on hold, dropped, endless; *Backlog* and *Playing* views, plus your own saved filters.
+- **One entry per game** — owned on several stores? Shown once, you choose the copy to start. Anything doubtful stays separate.
+- **Recaps** — this month, this year, and a calendar of the last 365 days.
 - **Run as admin** — games added by `.exe` start elevated by default (some need it), switchable per game; Ultimate itself never asks for admin rights.
 - **Game mode (optional)** — with Lookout (a companion task manager, formerly Vigie) installed, frees RAM before you play and restores everything after, and offers to stop dev servers, Docker or WSL first.
 - **Automatic collections** — Souls-like, Survival, Roguelite, Co-op… built from Steam user tags; add your own collections and favorites.
 - **The colour follows the game** — the play button, bars and background take each game's dominant colour.
 - **Achievements** — Steam and Epic, with rarity, unlock dates and a Steam-like list view when sorting by achievements.
 - **Hall of Fame** — every game you finished at 100%, with its completion date.
-- **Playtime everywhere** — Steam and Epic counters, plus Ultimate's own tracking for other games (even when launched outside the app).
+- **Playtime everywhere** — Steam and Epic counters, plus Ultimate's own tracking for other games (even when launched outside the app). Survives a restart of Ultimate, ignores sleep.
 - **Notes & ratings** — "where I'm at" notes per game, Letterboxd-style half-star ratings, favorites and reviews.
 - **Time to beat** — HowLongToBeat story / extras / 100% durations next to your playtime.
 - **News & patch notes** — official announcements only.
@@ -46,7 +51,7 @@ Updates install from inside the app in one click (signed packages).
 - **Steam friends** — who's online and what they play.
 - **Save backups** — copies your save files using the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest).
 - **Stats** — totals, top games, genres, platforms, daily history and streak.
-- **Light on resources** — Rust core, artwork resized to the displayed size and cached, virtualised grid.
+- **Light on resources** — closed to the tray or during a game, the window is freed and only the small Rust core stays; artwork resized to the displayed size and cached, virtualised grid.
 - **English & French** — follows your Windows language, switchable in Settings (the installer too).
 - Controller mode, system tray, start with Windows.
 

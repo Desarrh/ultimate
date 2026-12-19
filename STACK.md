@@ -41,7 +41,7 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | | Valeur |
 |---|---|
 | `Ultimate.exe` | 9,2 Mo ; installeur 3,3 Mo |
-| RAM au repos, dans la zone de notification | 282 Mo privés en tout (7 processus) : 12 Mo pour `Ultimate.exe`, le reste pour WebView2. Ensemble de travail : 422 Mo |
+| RAM (privée, tous processus) | Fenêtre ouverte : 450 à 485 Mo (300 jeux, après défilement ; surtout le processus graphique de WebView2). Dans la zone de notification ou pendant une partie : 9 à 12 Mo, un seul processus (avant : 458 et 415 Mo), atteints 20 à 27 s après la fermeture. Réouverture : environ 1 s jusqu'à la bibliothèque dessinée, plus si WebView2 est encore en train de se fermer. Mesuré le 2026-12-20, machine chargée à 100 % |
 | Recherche | environ 1 ms par frappe pour 2 000 jeux (`tests/fuzzy.mjs`) |
 | Réglages conseillés | 0,04 ms par calcul, environ 12 ms pour redessiner l'onglet |
 
@@ -52,7 +52,10 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | Fichier | Rôle |
 |---|---|
 | `main.rs` | Appelle `launcher_lib::run()` ; sous-système Windows en release |
-| `lib.rs` | Types `Game`, `AppState`, `User` ; les commandes Tauri ; lancement (admin ou non) ; mode jeu ; suivi des sessions ; tray ; protocole `img://` ; mise à jour d'Ultimate ; démarrage avec Windows ; lecture et écriture des fichiers JSON |
+| `lib.rs` | Types `Game`, `AppState`, `User` ; les commandes Tauri ; lancement (admin ou non) ; mode jeu ; durées moyennes en tâche de fond (`watch_hltb`) ; tray ; protocole `img://` ; mise à jour d'Ultimate ; démarrage avec Windows ; lecture et écriture des fichiers JSON |
+| `window.rs` | Vie de la fenêtre : créée à la demande, cachée puis détruite 10 s après sa fermeture, détruite dès qu'une partie est vue (`closeInGame`), rouverte derrière les autres à la fin si elle était ouverte |
+| `sessions.rs` | Suivi des parties (un seul fil), point de sauvegarde chaque minute dans `sessions.json`, reprise après un arrêt, veille non comptée, échec de lancement signalé à 20 s |
+| `activity.rs` | Minutes par jour local et par jeu (`activity.json`) : parties suivies + gain des compteurs des magasins entre deux relevés, sans compter deux fois |
 | `win.rs` | Win32 direct : `run_as_admin` (refus UAC → erreur `uac-refused` ; un `.bat` passe par `cmd /c cd /d <dossier>`), `processes` et `exe_paths` (voient aussi les processus élevés), `started`, `kill_older` |
 | `hw.rs` | Le PC pour les réglages conseillés : carte graphique et mémoire vidéo (registre des adaptateurs d'affichage), processeur, RAM, mode de l'écran principal. Cache `hw.json`, nouvelle détection en arrière-plan, événement `hw` si quelque chose change |
 | `gameconf.rs` | Fichier de réglages de Cyberpunk 2077 (`UserSettings.json`) : lecture, application, restauration (détail au §6) |
@@ -62,7 +65,7 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | `meta.rs` | Données du Store Steam (jaquettes, hero, logo, tags → catégories), couleur dominante, news, jeux gratuits Epic, recherche Steam, HowLongToBeat |
 | `extra.rs` | Amis Steam, liste de souhaits et promos, jeux gratuits Steam et GOG, captures d'écran Steam locales |
 | `accounts.rs` | Clé Steam et jetons Epic (Gestionnaire d'identification), jeux Steam possédés, succès Steam et Epic avec rareté, temps de jeu Epic |
-| `img.rs` | Protocole `img://` : `/t?w=&u=` (image distante), `/f?w=&p=` (fichier local). Réduit à la largeur affichée (jamais agrandi) et garde un cache disque `img-cache`. Les gif, webp et bmp (non décodés) sont servis tels quels, sans cache |
+| `img.rs` | Protocole `img://` : `/t?w=&u=` (image distante), `/f?w=&p=` (fichier local). Réduit à la largeur affichée (jamais agrandi) et garde un cache disque `img-cache`, plafonné à 200 Mo (les images les moins récemment utilisées partent). Les gif, webp et bmp (non décodés) sont servis tels quels, sans cache |
 | `saves.rs` | Copie des fichiers de sauvegarde des jeux, d'après le manifeste Ludusavi |
 
 ### Front (`src/`, plus `index.html`)
@@ -74,13 +77,17 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | `style.css` | Tout le thème (source de vérité du §4) |
 | `i18n.js` | Français et anglais, fonction `T(fr, en)` ; traduit aussi les textes français du DOM |
 | `fuzzy.js` | Recherche floue sans DOM : `prep`, `query`, `score`, `completion` |
+| `copies.js` | Doublons entre magasins : une entrée par jeu, une copie par défaut. Regroupés seulement si le nom (hors casse et ponctuation) ET la fiche Steam sont les mêmes, une copie par magasin ; jamais les jeux ajoutés à la main |
+| `plan.js` | Statuts, vue Backlog, file « à jouer ensuite » et dates de fin, suggestion selon le temps libre |
+| `recap.js` | Calendrier sur 365 jours, bilans du mois et de l'année |
 | `tuning.js`, `tuning/*.json` | Réglages conseillés : fiche par jeu (seulement `cyberpunk2077.json`, sources citées dedans), tables de puissance des cartes (RTX 3070 Ti = 100) et des processeurs (i9-9900K = 100), conseils génériques |
 | `admin.js` | Décision « lancer en admin » côté interface. Copie volontaire de `wants_admin` (`lib.rs`) : les deux sont testés sur les mêmes cas (`tests/admin-cases.json`) |
 
 ### Front ↔ Rust
 
 - `invoke()` vers les commandes de `lib.rs` (liste dans `generate_handler!`). `test_mode` ne sert qu'aux tests.
-- Événements Rust → front : `library` (bibliothèque modifiée), `achsum` (nombre de succès par jeu), `hw` (PC détecté), `vigie` (`{arg, msg}`, résumé d'une ligne de Vigie, affiché en toast ; notification Windows si la fenêtre n'a pas le focus).
+- `S.raw` : toutes les copies ; `S.games` : ce qui est affiché, copies regroupées. Une donnée (mémo, note, statut…) se lit par `keyIn`, quelle que soit la copie qui la porte.
+- Événements Rust → front : `tell` (message pour l'utilisateur), `hltb` (durée moyenne reçue), `library` (bibliothèque modifiée), `achsum` (nombre de succès par jeu), `hw` (PC détecté), `vigie` (`{arg, msg}`, résumé d'une ligne de Vigie, affiché en toast ; notification Windows si la fenêtre n'a pas le focus).
 - Images par `img://` (`http://img.localhost/` dans WebView2), `Cache-Control` d'un an.
 - Capabilities : `core:default`, plein écran, `notification:default`.
 - **CSP** (`tauri.conf.json`) : `default-src 'self'`, `script-src 'self'` (aucun gestionnaire `onerror` en ligne : un écouteur global lit `data-err`), `style-src 'self' 'unsafe-inline'`, `font-src 'self' data:`, `img-src 'self' data: blob: http://img.localhost img: https:`, `connect-src 'self' ipc: http://ipc.localhost`, `object-src 'none'`, `base-uri 'self'`. `devCsp` ajoute le serveur Vite.
@@ -96,8 +103,9 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 
 - Runtime async Tauri/tokio pour le réseau ; `spawn_blocking` pour le scan, les couleurs, l'élévation et Vigie.
 - `watch_deals` : toutes les 6 h, notifications de jeux gratuits et de promos.
-- `watch_pc` : toutes les 20 s, regarde si l'exe d'un jeu ajouté à la main tourne. Il compte le temps, même si le jeu a été lancé hors d'Ultimate, et lance la sauvegarde auto à la fin.
-- `track` : un thread par lancement depuis Ultimate d'un jeu installé, Steam compris. Il attend jusqu'à 240 s (sonde toutes les 5 s) qu'un processus du dossier du jeu apparaisse, puis vérifie toutes les 15 s qu'il tourne encore. À la fin : minutes ajoutées (sauf Steam et jeux ajoutés à la main, comptés ailleurs), sauvegarde auto, et `--apres-jeu` si c'était la dernière session.
+- `sessions::watch` : un seul fil pour toutes les parties. Il regarde les processus toutes les 2 s (lancement attendu), 15 s (partie en cours) ou 20 s (jeux ajoutés à la main ; rien si la liste est vide). Un jeu lancé depuis Ultimate est vu par son dossier, un `.exe` ajouté à la main par son chemin, d'où qu'il soit lancé. Rien vu à 20 s : message ; abandon à 240 s. À la fin : minutes ajoutées (sauf Steam), activité du jour, sauvegarde auto, `--apres-jeu` si c'était la dernière.
+- Temps : horloge de Windows qui s'arrête en veille (`QueryUnbiasedInterruptTime`), et 60 s au plus entre deux regards. Au démarrage, `sessions.json` est relu : même processus encore là → la partie continue, trou compris ; sinon elle est close avec le temps connu.
+- `watch_hltb` : une durée moyenne manquante toutes les 90 s (file, jeux en cours, puis installés pas commencés), jamais pendant une partie ; une heure de pause après un échec.
 - Verrous `busy` et `ach_busy` contre deux rafraîchissements en même temps.
 - `close_stale_instances` : au démarrage, ferme les autres processus du même exe démarrés avant sa date de modification (ancienne version restée dans le tray après une mise à jour). Jamais en mode test.
 
@@ -108,7 +116,7 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | Steam lancé depuis Ultimate | non (Steam le compte) | oui | oui |
 | Epic, GOG lancés depuis Ultimate | oui | oui | oui |
 | Epic, GOG lancés ailleurs | non | non | non |
-| `.exe` ajouté à la main (d'où qu'il soit lancé) | oui (`watch_pc`) | oui depuis Ultimate | oui (`watch_pc`) |
+| `.exe` ajouté à la main (d'où qu'il soit lancé) | oui | oui depuis Ultimate | oui |
 | `.lnk`, `.url`, `.bat` ajoutés à la main | non | non | non |
 
 Un jeu dont le processus tourne hors de son dossier d'installation n'est pas vu ; un `.exe` qui n'est qu'un lanceur (il démarre le vrai jeu puis se ferme) compte presque 0 minute.
@@ -131,12 +139,12 @@ Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` 
 ## 5. Conventions
 
 - **Raccourcis** : `Ctrl+K` palette de commandes, `F1` la même palette (liste de toutes les commandes et de leurs raccourcis), `Ctrl+F` recherche, `F5` actualiser, `Ctrl+,` paramètres, `Échap` retour, `Ctrl+Entrée` enregistre un mémo. Manette : croix ou stick (répétition 160 ms), A = clic, B = retour, Y = palette de commandes, Start = mode TV.
-- **Données** : `%APPDATA%\dev.local.launcher\` (identifiant Tauri) : `library.json`, `user.json`, `memos.json`, `tracked.json`, `achsum.json`, `history.json`, `custom.json`, `hltb.json`, `hw.json`, `ludusavi-manifest.yaml`, `wallpaper-<date>.jpg`, `img-cache\`. Écriture atomique (fichier temporaire écrit sur disque, puis renommé). Un fichier illisible est mis de côté (`<nom>.illisible-<date>`) au lieu d'être écrasé.
-- **`user.json`** (clés en camelCase) : `collections`, `favorites`, `hidden`, `ratings` (notes et critiques), `closeToTray`, `autostart`, `notify`, `autoBackup`, `backupDir`, `updateUrl`, `lang` (défaut `en`), `gameMode` et `devGuard` (vrai par défaut), `vigiePath`, `adminGames` (lancement en admin choisi par jeu), `adminFp` (empreintes des jeux GOG élevés), `tuning` (curseur et cible par jeu), `seenFree` et `seenDeals` (notifications déjà faites).
+- **Données** : `%APPDATA%\dev.local.launcher\` (identifiant Tauri) : `library.json`, `user.json`, `memos.json`, `tracked.json`, `achsum.json`, `history.json`, `activity.json`, `sessions.json`, `custom.json`, `hltb.json`, `hw.json`, `ludusavi-manifest.yaml`, `wallpaper-<date>.jpg`, `img-cache\`. Écriture atomique (fichier temporaire écrit sur disque, puis renommé). Un fichier illisible est mis de côté (`<nom>.illisible-<date>`) au lieu d'être écrasé.
+- **`user.json`** (clés en camelCase) : `collections`, `favorites`, `hidden`, `ratings` (notes et critiques), `closeToTray`, `autostart`, `notify`, `autoBackup`, `backupDir`, `updateUrl`, `lang` (défaut `en`), `gameMode` et `devGuard` (vrai par défaut), `vigiePath`, `adminGames` (lancement en admin choisi par jeu), `adminFp` (empreintes des jeux GOG élevés), `tuning` (curseur et cible par jeu), `closeInGame`, `status` (`{s, at}` par jeu), `views`, `prefCopies` et `splitCopies`, `queue`, `weekHours`, `seenFree` et `seenDeals` (notifications déjà faites).
 - **Préférences d'affichage** : `localStorage['prefs']` du WebView (`wp`, `wpGame`, `wpBlur`, `wpDim`, `big`, `accentMode`, `accentFixed`, `size`, `glass`, `motion`).
 - **Secrets** : clé Steam et jetons Epic dans le Gestionnaire d'identification, jamais sur disque.
-- **Mise à jour d'Ultimate** : `tauri-plugin-updater`, signature minisign (clé publique dans `tauri.conf.json`). Source : `https://github.com/Desarrh/ultimate/releases/latest/download/latest.json`, ou `updateUrl`. Pastille dans la barre du haut, installation NSIS `passive`. Refusée pendant une partie suivie ou pendant qu'un `.exe` ajouté à la main tourne (sa session serait perdue). Vérification au démarrage puis toutes les 24 h.
-- **Installation** : installeur NSIS par utilisateur dans `%LOCALAPPDATA%\Ultimate`. Instance unique. Fermer la fenêtre la garde dans la zone de notification (tray). `--hidden` démarre sans fenêtre (démarrage avec Windows, clé `Run`).
+- **Mise à jour d'Ultimate** : `tauri-plugin-updater`, signature minisign (clé publique dans `tauri.conf.json`). Source : `https://github.com/Desarrh/ultimate/releases/latest/download/latest.json`, ou `updateUrl`. Pastille dans la barre du haut, installation NSIS `passive`. Refusée pendant une partie. Vérification au démarrage puis toutes les 24 h.
+- **Installation** : installeur NSIS par utilisateur dans `%LOCALAPPDATA%\Ultimate`. Instance unique. Fermer la fenêtre laisse Ultimate dans la zone de notification (tray), sans WebView. `--hidden` démarre sans fenêtre ni WebView (démarrage avec Windows, clé `Run`).
 - **Code** : identifiants de jeu `steam:`, `epic:`, `gog:`, `pc:` ; interface en français et anglais.
 
 ## 6. Fonctionnalités
@@ -144,8 +152,12 @@ Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` 
 - Bibliothèque des jeux installés et possédés, filtre par plateforme, grille ou liste ; tris (récent, temps de jeu, succès, note, complétion, A–Z, taille).
 - **Recherche floue** sur le nom, puis les tags et les mémos : casse et accents ignorés, initiales (« bg3 », « gta5 »), mots dans le désordre, une ou deux fautes. Le meilleur résultat complète la saisie (Tab, → ou Fin l'accepte) ; Entrée le lance.
 - **Palette de commandes** (`Ctrl+K`) : jeux (récents si la saisie est vide) et commandes, avec leur raccourci. Entrée lance, Maj+Entrée ouvre la page jeu.
-- **À quoi je joue ?** (bouton de la barre du haut, palette, `--pick`) : propose un jeu jamais lancé ou joué moins d'une heure (`src/pick.js`, pur, testé par `tests/pick.mjs`), sinon l'un des 10 jeux laissés de côté le plus longtemps. Installés d'abord ; pas de répétition tant que tous n'ont pas été vus (`localStorage.pickSeen`) ; « Pas celui-là » ajoute à `user.json › pickSkip` (réversible) ; option `pickUninstalled` ; filtre de genre construit sur les tags déjà présents (la durée de jeu n'est pas connue pour toute la bibliothèque : pas de filtre de durée).
+- **À quoi je joue ?** (bouton de la barre du haut, palette, `--pick`) : propose un jeu jamais lancé ou joué moins d'une heure (`src/pick.js`, pur, testé par `tests/pick.mjs`), sinon l'un des 10 jeux laissés de côté le plus longtemps. Installés d'abord ; pas de répétition tant que tous n'ont pas été vus (`localStorage.pickSeen`) ; « Pas celui-là » ajoute à `user.json › pickSkip` (réversible) ; option `pickUninstalled` ; filtre de genre construit sur les tags déjà présents ; temps libre au choix (30 min à une soirée) : ce qui peut être fini d'abord, puis les genres qui vont bien avec cette durée.
 - **Ligne de commande** (`lib.rs`, `parse_cli`) : `--play <id>` lance un jeu de la bibliothèque comme le bouton Jouer (la page appelle `launch`), sans ouvrir la fenêtre ; code de sortie 2 si l'id est inconnu (vérifié avant tout, dans le second processus aussi) ; `--pick` ouvre la fenêtre sur la suggestion. Les commandes arrivent par l'événement `cli` (file d'attente + `take_cli` au démarrage). Marqueur `UltimateCli` = `play pick` dans l'exe (UTF-16, comme `VigieCli`).
+- **Statuts** (en cours, fini, en pause, abandonné, sans fin) et **vues** de la bibliothèque : Backlog (sans statut, moins d'une heure de jeu), une par statut, et les vues enregistrées (filtres et tri).
+- **Doublons regroupés** : voir `copies.js` ; la copie lancée se choisit sur la page du jeu, « Séparer les copies » annule.
+- **À jouer ensuite** : file ordonnée, heures restantes et date de fin estimée selon le rythme des 4 dernières semaines (ou les heures par semaine saisies). Une durée inconnue arrête les dates.
+- **Rétrospective** du mois et de l'année et **calendrier sur 365 jours** (page Statistiques), sans image de jeu.
 - Collections automatiques (tags Steam), collections perso colorées, favoris, jeux masqués.
 - Page jeu : couleur du jeu, logo et hero, Jouer, dossier, captures Steam, news, durées HowLongToBeat, mémo, note en demi-étoiles, coup de cœur, critique, onglet Réglages.
 - Succès Steam et Epic (rareté, dates), Panthéon des jeux finis à 100 %. Stats : totaux, top, genres, plateformes, historique quotidien, série.
@@ -191,7 +203,7 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 | Décision | Alternative écartée | Raison |
 |---|---|---|
 | Lancer Steam et Epic par leur launcher | Lancer l'exe directement | Garde DRM, overlay, sauvegardes cloud |
-| Suivre les sessions par sondage des processus (5 à 20 s) | Attendre la fin du processus (`WaitForSingleObject`), événements WMI ou ETW | Simple, et suit aussi les jeux qui changent de processus (lanceur interne puis jeu). Au repos, seul `watch_pc` se réveille (toutes les 20 s, relit `custom.json`, ne liste les processus que s'il y a des jeux ajoutés à la main). À revoir si la mesure du CPU au repos le demande |
+| Suivre les sessions par sondage des processus (2 à 20 s) | Attendre la fin du processus (`WaitForSingleObject`), événements WMI ou ETW | Simple, et suit aussi les jeux qui changent de processus (lanceur interne puis jeu). Au repos, seul `sessions::watch` se réveille (toutes les 20 s, relit `custom.json`, ne liste les processus que s'il y a des jeux ajoutés à la main). À revoir si la mesure du CPU au repos le demande |
 | Admin par défaut pour les `.exe` ajoutés | Élévation seulement quand Windows l'exige (`ERROR_ELEVATION_REQUIRED`) | Demande de l'utilisateur ; certains jeux fonctionnent mal sans admin sans le signaler |
 | Empreinte taille + date avant l'élévation | Hash SHA-256 | Pas de lecture de centaines de Mo avant chaque lancement |
 | Capacités de Vigie lues dans sa ressource de version | Un appel `--capacites` | Un ancien Vigie ouvrirait sa fenêtre sur un drapeau inconnu |
@@ -202,14 +214,14 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 
 | Limite | Effet | État |
 |---|---|---|
-| Sessions gardées en mémoire | Fermer Ultimate ou un plantage pendant une partie perd les minutes, `--apres-jeu` et la sauvegarde auto | Mise à jour refusée pendant une partie ; le reste est accepté |
+| Partie non suivie si Ultimate n'est pas lancé | Steam et Epic gardent leur compteur ; le jour exact est déduit de la dernière session | Accepté |
 | `panic=abort` et `lock().unwrap()` | Un panic, même dans un thread de fond, ferme l'app sans `crash.log` (convention de DIRECTION §4) | À faire |
 | Préférences en deux endroits (`localStorage` et `user.json`) | Pas d'export unique | Accepté |
 | Sources non officielles (HowLongToBeat, client Epic, scraping `steamcommunity.com`, format de `catcache.bin`) | Peuvent casser sans préavis ; la fonction concernée affiche alors un message ou rien | Accepté |
 | Magasin figé FR / EUR (`cc=FR`) | Prix en euros même en anglais | À faire (région Windows) |
 | `endpoints: []` dans `tauri.conf.json` | L'URL de mise à jour est dans `lib.rs` | Accepté |
 | Identifiant `dev.local.launcher` hérité | Nom de dossier peu clair | Accepté (le changer déplace les données) |
-| `img-cache` sans plafond | Grossit avec le nombre de jeux | À faire |
+| Regroupement des doublons : la fiche Steam des jeux Epic et GOG vient d'une recherche par nom | Un jeu sans fiche n'est jamais regroupé | Accepté |
 | GOG : registre seulement | Ni jeux possédés non installés ni temps GOG Galaxy | Voir §11, piste 10 |
 | Tests de bout en bout hors CI (`ui.mjs`, `qol.mjs`, `coldstart.mjs`) | Demandent l'app lancée | Accepté |
 | Langue en deux endroits | `localStorage['lang']` pilote l'interface ; `user.json` (`lang`) en est une copie pour les textes côté Rust | Accepté |
@@ -218,13 +230,13 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 
 | Commande | Contenu |
 |---|---|
-| `npm test` | `tests/fuzzy.mjs` (recherche, vitesse), `tests/tuning.mjs` (réglages conseillés), `tests/admin.mjs` (cas de `tests/admin-cases.json`, aussi vérifiés par Rust), puis `cargo test` (tests dans chaque module) |
+| `npm test` | `tests/fuzzy.mjs` (recherche, vitesse), `tests/tuning.mjs` (réglages conseillés), `tests/copies.mjs`, `tests/plan.mjs`, `tests/recap.mjs`, `tests/admin.mjs` (cas de `tests/admin-cases.json`, aussi vérifiés par Rust), puis `cargo test` (tests dans chaque module) |
 | `node tests/qol.mjs <captures> <calls.log>` | De bout en bout sur l'app lancée : recherche, palette, garde-fou, mode jeu, réglages conseillés, mémoire manquante |
 | `npm run test:ui` | De bout en bout : parcours de l'interface (`tests/ui.mjs`) |
 | `node tests/coldstart.mjs` | Démarrage à froid : au plus une reconstruction de la page par seconde |
 | `npm run audit` | Cohérence du cache (`tests/audit.py`) |
 
-**Mode test** : avec la variable `ULTIMATE_TEST_SANDBOX=<dossier>`, Ultimate ne lance aucun jeu et n'appelle aucun Vigie hors de ce dossier, n'envoie aucune notification et ne ferme aucune autre instance. Le fichier de Cyberpunk utilisé est `<dossier>\cp2077\UserSettings.json`. `tests/qol.mjs` s'arrête si ce mode n'est pas actif.
+**Mode test** : avec la variable `ULTIMATE_TEST_SANDBOX=<dossier>`, Ultimate ne lance aucun jeu et n'appelle aucun Vigie hors de ce dossier, n'envoie aucune notification, ne lit aucun compte (clé Steam, Epic) et ne ferme aucune autre instance. Le fichier de Cyberpunk utilisé est `<dossier>\cp2077\UserSettings.json`. `tests/qol.mjs` s'arrête si ce mode n'est pas actif.
 
 **Lancer l'app de test** : `tests/qa-start.sh .qa` construit le faux jeu et le faux Vigie (`tests/fakes`), puis lance une instance séparée (profil `dev.local.launcher.qa`) sans fenêtre visible ni focus, compilée en priorité basse. Le dossier de test est dans le projet : depuis l'app Claude, les nouveaux fichiers écrits dans AppData vont dans un cache de paquet invisible pour l'utilisateur (virtualisation MSIX). Une instance neuve par passage.
 
