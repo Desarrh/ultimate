@@ -47,7 +47,7 @@ const EN = {
   Statistiques: 'Stats', TOTAL: 'TOTAL', '2 DERNIÈRES SEMAINES': 'LAST 2 WEEKS', SÉRIE: 'STREAK', 'Top 12': 'Top 12', '30 derniers jours': 'Last 30 days',
   'Ces 2 semaines': 'Last 2 weeks', 'Par genre': 'By genre', 'Par plateforme': 'By platform', 'Mes notes': 'My ratings', 'Dès demain.': 'From tomorrow.',
   // settings
-  Général: 'General', Langue: 'Language', 'Garder en fond à la fermeture': 'Keep running when closed', 'Lancer avec Windows': 'Start with Windows',
+  Général: 'General', Langue: 'Language', 'Garder en fond à la fermeture': 'Keep running when closed', 'Lancer avec Windows': 'Start with Windows', 'Fermer la fenêtre pendant une partie (libère la mémoire)': 'Close the window while a game runs (frees memory)',
   Notifications: 'Notifications', 'Mode manette': 'Controller mode', Vérifier: 'Check', Apparence: 'Appearance', Accent: 'Accent', Auto: 'Auto',
   Fixe: 'Fixed', Jaquettes: 'Covers', Fond: 'Background', Image: 'Image', Jeu: 'Game', 'Choisir…': 'Choose…', Retirer: 'Remove', Flou: 'Blur',
   'Suivre le thème partagé': 'Follow the shared theme',

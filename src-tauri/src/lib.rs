@@ -1,4 +1,5 @@
 mod accounts;
+mod activity;
 mod extra;
 mod gameconf;
 mod hw;
@@ -6,14 +7,16 @@ mod img;
 mod saves;
 mod meta;
 mod scan;
+mod sessions;
 mod socle;
 mod vdf;
 mod vigie;
 mod win;
+mod window;
 
 use futures::StreamExt;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{collections::{HashMap, HashSet}, fs, os::windows::process::CommandExt, path::PathBuf, sync::Mutex};
+use std::{collections::HashMap, fs, os::windows::process::CommandExt, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -56,7 +59,6 @@ pub struct AppState {
     http: reqwest::Client,
     /// minutes this app measured per game
     tracked: Mutex<HashMap<String, u64>>,
-    tracking: Mutex<HashSet<String>>,
     /// achievement summary per game: [unlocked, total]
     achsum: Mutex<HashMap<String, [usize; 2]>>,
 }
@@ -226,6 +228,7 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
             g.playtime_min = api.max(g.tracked_min);
         }
     }
+    window::scanned();
     *st.lib.lock().unwrap() = scanned.clone();
     save(&st.dir.join("library.json"), &scanned);
     let _ = app.emit("library", &scanned);
@@ -423,11 +426,22 @@ fn vigie_bg(app: &AppHandle, args: Vec<String>, timeout_s: u64) {
         let Some(out) = vigie::run(&exe, &argv, std::time::Duration::from_secs(timeout_s)) else { return };
         let Some(msg) = out.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(str::to_string) else { return };
         let _ = app.emit("vigie", serde_json::json!({ "arg": &args[0], "msg": msg }));
-        let focused = app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
-        if !focused && u.notify {
+        if !focused(&app) && u.notify {
             notify(&app, "Lookout", &msg);
         }
     });
+}
+
+fn focused(app: &AppHandle) -> bool {
+    app.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false)
+}
+
+/// A message for the user: in the window (event `tell`), and as a notification when it is not in front.
+fn tell(app: &AppHandle, kind: &str, msg: &str) {
+    let _ = app.emit("tell", serde_json::json!({ "kind": kind, "msg": msg }));
+    if !focused(app) {
+        notify(app, "Ultimate", msg);
+    }
 }
 
 fn game_mode_on(app: &AppHandle) -> bool {
@@ -468,6 +482,10 @@ fn check_admin_exe(st: &AppState, g: &Game, confirm: bool) -> Result<(), String>
 
 #[tauri::command]
 async fn launch(app: AppHandle, id: String, confirm: Option<bool>) -> Result<(), String> {
+    play(app, id, confirm.unwrap_or(false)).await
+}
+
+async fn play(app: AppHandle, id: String, confirm: bool) -> Result<(), String> {
     let st = app.state::<AppState>();
     let g = st.lib.lock().unwrap().iter().find(|g| g.id == id).cloned().ok_or("Jeu introuvable")?;
     if !vigie::allowed(std::path::Path::new(&g.launch)) {
@@ -475,7 +493,7 @@ async fn launch(app: AppHandle, id: String, confirm: Option<bool>) -> Result<(),
     }
     let admin = wants_admin(&user(&st), &g);
     if admin {
-        check_admin_exe(&st, &g, confirm.unwrap_or(false))?;
+        check_admin_exe(&st, &g, confirm)?;
     }
     let target = g.launch.clone();
     // off the main thread: the UAC prompt blocks ShellExecuteEx until it is answered
@@ -483,21 +501,23 @@ async fn launch(app: AppHandle, id: String, confirm: Option<bool>) -> Result<(),
         .await
         .map_err(|e| e.to_string())??;
     let Some(dir) = g.install_path.filter(|_| g.installed) else { return Ok(()) };
+    let exe = g.launch.to_lowercase();
     // a hand-added shortcut (.lnk, .url, .bat) says nothing about where the game runs: not followed
-    if g.source == "pc" && !g.launch.to_lowercase().ends_with(".exe") {
+    if g.source == "pc" && !exe.ends_with(".exe") {
         return Ok(());
     }
-    if !st.tracking.lock().unwrap().insert(id.clone()) {
-        return Ok(()); // already running and watched
-    }
     let game_mode = tauri::async_runtime::spawn_blocking({ let app = app.clone(); move || game_mode_on(&app) }).await.unwrap_or(false);
-    if game_mode && GAME_SESSIONS.start() {
+    let session = sessions::Session {
+        id,
+        dir: Some(sessions::folder(&dir)),
+        exe: (g.source == "pc").then_some(exe),
+        count: g.source != "steam", // Steam counts its own time
+        game_mode,
+        ..Default::default()
+    };
+    if sessions::launched(session, !g.launch.contains("://")) && game_mode && GAME_SESSIONS.start() {
         vigie_bg(&app, vec!["--avant-jeu".into()], 45);
     }
-    // hand-added games are timed by watch_pc (also when started outside Ultimate): here we only
-    // follow the session
-    // Steam counts its own time; hand-added games are counted by watch_pc
-    track(app.clone(), id, dir, g.source != "pc" && g.source != "steam", game_mode);
     Ok(())
 }
 
@@ -681,147 +701,8 @@ fn test_mode() -> Option<String> {
     vigie::sandbox().map(|p| p.to_string_lossy().to_string())
 }
 
-/// Playtime of hand-added games: every 20 s, is their .exe running? Counts from start to exit,
-/// however the game was launched.
-fn watch_pc(app: AppHandle) {
-    std::thread::spawn(move || {
-        use std::time::{Duration, Instant};
-        let mut running: HashMap<String, Instant> = HashMap::new();
-        loop {
-            std::thread::sleep(Duration::from_secs(20));
-            let st = app.state::<AppState>();
-            let games: Vec<(String, String)> = customs(&st).into_iter()
-                .filter(|c| c.exe.to_lowercase().ends_with(".exe"))
-                .map(|c| (c.id, c.exe.to_lowercase())).collect();
-            if games.is_empty() && running.is_empty() {
-                continue;
-            }
-            // win::exe_paths also sees games started as admin
-            let live: HashSet<String> = win::exe_paths().into_iter().collect();
-            let mut changed = false;
-            for (id, exe) in &games {
-                let on = live.contains(exe);
-                match (on, running.get(id).copied()) {
-                    (true, None) => {
-                        running.insert(id.clone(), Instant::now());
-                        if let Some(g) = st.lib.lock().unwrap().iter_mut().find(|g| &g.id == id) {
-                            g.last_played = now();
-                        }
-                        changed = true;
-                    }
-                    (false, Some(start)) => {
-                        running.remove(id);
-                        let mins = (start.elapsed().as_secs() + 30) / 60;
-                        if mins > 0 {
-                            let mut t = st.tracked.lock().unwrap();
-                            *t.entry(id.clone()).or_insert(0) += mins;
-                            save(&st.dir.join("tracked.json"), &*t);
-                        }
-                        let done = {
-                            let mut lib = st.lib.lock().unwrap();
-                            lib.iter_mut().find(|g| &g.id == id).map(|g| {
-                                g.tracked_min += mins;
-                                g.playtime_min += mins;
-                                g.last_played = now();
-                                g.clone()
-                            })
-                        };
-                        // same auto-backup as track() does for the other games
-                        if let Some(g) = done.filter(|_| mins > 0 && user(&st).auto_backup) {
-                            let app2 = app.clone();
-                            tauri::async_runtime::spawn(async move {
-                                if let Ok((n, _)) = backup_game(&app2, &g).await {
-                                    let fr = user(&app2.state::<AppState>()).lang == "fr";
-                                    notify(&app2, &g.name, &if fr { format!("Sauvegarde : {n} fichier(s)") } else { format!("Backup: {n} file(s)") });
-                                }
-                            });
-                        }
-                        changed = true;
-                    }
-                    _ => {}
-                }
-            }
-            if changed {
-                let l = st.lib.lock().unwrap().clone();
-                save(&st.dir.join("library.json"), &l);
-                let _ = app.emit("library", &l);
-            }
-        }
-    });
-}
-
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Follows a session by watching for a running process inside the game's folder (Steam included).
-/// `count`: add the minutes (not for Steam, whose time comes from Steam, nor hand-added games,
-/// timed by watch_pc). `game_mode`: `Vigie --apres-jeu` at the end.
-fn track(app: AppHandle, id: String, dir: String, count: bool, game_mode: bool) {
-    std::thread::spawn(move || {
-        use std::time::{Duration, Instant};
-        let dir = dir.to_lowercase();
-        let dir = if dir.ends_with('\\') { dir } else { dir + "\\" };
-        let running = || win::exe_paths().iter().any(|e| e.starts_with(&dir));
-        let st = app.state::<AppState>();
-        let end_game_mode = || {
-            if game_mode && GAME_SESSIONS.end() {
-                vigie_bg(&app, vec!["--apres-jeu".into()], 30);
-            }
-        };
-        let mut waited = 0;
-        while !running() {
-            std::thread::sleep(Duration::from_secs(5));
-            waited += 5;
-            if waited > 240 {
-                st.tracking.lock().unwrap().remove(&id);
-                end_game_mode();
-                return;
-            }
-        }
-        if game_mode {
-            GAME_SESSIONS.seen();
-        }
-        let start = Instant::now();
-        while running() {
-            std::thread::sleep(Duration::from_secs(15));
-        }
-        let mins = (start.elapsed().as_secs() + 30) / 60;
-        st.tracking.lock().unwrap().remove(&id);
-        end_game_mode();
-        if id.starts_with("pc:") {
-            return; // watch_pc keeps its time and last-played date
-        }
-        if count {
-            let mut t = st.tracked.lock().unwrap();
-            *t.entry(id.clone()).or_insert(0) += mins;
-            save(&st.dir.join("tracked.json"), &*t);
-        }
-        let l = {
-            let mut lib = st.lib.lock().unwrap();
-            if let Some(g) = lib.iter_mut().find(|g| g.id == id) {
-                g.last_played = now();
-                if count && g.source != "steam" {
-                    g.tracked_min += mins;
-                    g.playtime_min += mins;
-                }
-            }
-            lib.clone()
-        };
-        save(&st.dir.join("library.json"), &l);
-        let _ = app.emit("library", &l);
-        if mins > 0 && user(&st).auto_backup {
-            if let Some(g) = l.iter().find(|g| g.id == id).cloned() {
-                let app2 = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok((n, _)) = backup_game(&app2, &g).await {
-                        let fr = user(&app2.state::<AppState>()).lang == "fr";
-                        notify(&app2, &g.name, &if fr { format!("Sauvegarde : {n} fichier(s)") } else { format!("Backup: {n} file(s)") });
-                    }
-                });
-            }
-        }
-    });
 }
 
 #[derive(Serialize)]
@@ -1083,7 +964,7 @@ pub struct User {
     game_mode: bool,
     /// warn about dev servers / Docker / WSL before playing (needs `Vigie --etat-dev`)
     dev_guard: bool,
-    /// Lookout.exe / Vigie.exe (or its folder), tried before the dev build (C:\Dev\vigie\dist) and the folder of Ultimate
+    /// Lookout.exe / Vigie.exe (or its folder), tried before the usual folders (see vigie::find)
     vigie_path: Option<String>,
     /// per-game "run as admin" override (default: on for hand-added .exe)
     admin_games: HashMap<String, bool>,
@@ -1094,6 +975,19 @@ pub struct User {
     /// "What to play?": games never to suggest again, and whether not installed games may be suggested
     pick_skip: Vec<String>,
     pick_uninstalled: bool,
+    /// free the window's memory while a game runs
+    close_in_game: bool,
+    /// id -> { s: playing | done | paused | dropped | endless, at: unix seconds }
+    status: HashMap<String, serde_json::Value>,
+    /// saved views of the library (filters and sort), as the page wrote them
+    views: Vec<serde_json::Value>,
+    /// default copy of games owned on several stores
+    pref_copies: Vec<String>,
+    /// copies the user wants apart
+    split_copies: Vec<String>,
+    /// "play next", in order, and hours a week to plan with (None: measured)
+    queue: Vec<String>,
+    week_hours: Option<f64>,
 }
 /// Language when none was picked in Settings: the Windows regional format first (a PC can have an
 /// English interface and French formats), then the interface language, then English.
@@ -1117,7 +1011,7 @@ fn pick_lang(locale: &str, ui: u16) -> &'static str {
 }
 impl Default for User {
     fn default() -> Self {
-        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: system_lang().into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new(), pick_skip: vec![], pick_uninstalled: false }
+        User { collections: vec![], favorites: vec![], hidden: vec![], close_to_tray: true, autostart: false, notify: true, auto_backup: true, backup_dir: None, seen_free: vec![], seen_deals: vec![], ratings: HashMap::new(), update_url: None, lang: system_lang().into(), game_mode: true, dev_guard: true, vigie_path: None, admin_games: HashMap::new(), tuning: HashMap::new(), admin_fp: HashMap::new(), pick_skip: vec![], pick_uninstalled: false, close_in_game: true, status: HashMap::new(), views: vec![], pref_copies: vec![], split_copies: vec![], queue: vec![], week_hours: None }
     }
 }
 
@@ -1177,27 +1071,16 @@ fn set_autostart(on: bool) -> Result<(), String> {
 
 // ---------- history (daily playtime snapshots, for stats) ----------
 
-fn ymd(ts: u64) -> String {
-    let z = (ts / 86400) as i64 + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
 fn snapshot(st: &AppState) {
     let p = st.dir.join("history.json");
     let mut h: std::collections::BTreeMap<String, HashMap<String, u64>> = load(&p);
     let today: HashMap<String, u64> = st.lib.lock().unwrap().iter().filter(|g| g.playtime_min > 0).map(|g| (g.id.clone(), g.playtime_min)).collect();
-    let day = ymd(now());
+    let day = activity::today();
     if h.get(&day) == Some(&today) {
         return; // nothing new: no write
     }
+    let last: HashMap<String, u64> = st.lib.lock().unwrap().iter().map(|g| (g.id.clone(), g.last_played)).collect();
+    activity::snapshot(&st.dir, h.iter().next_back(), &today, |id| last.get(id).filter(|t| **t > 0).map(|t| activity::local_day(*t)));
     h.insert(day, today);
     while h.len() > 400 {
         let k = h.keys().next().cloned().unwrap();
@@ -1207,9 +1090,8 @@ fn snapshot(st: &AppState) {
 }
 
 #[tauri::command]
-fn get_history(st: State<AppState>) -> serde_json::Value {
-    let h: serde_json::Value = load(&st.dir.join("history.json"));
-    h
+fn get_activity(st: State<AppState>) -> activity::Days {
+    activity::days(&st.dir)
 }
 
 // ---------- Steam social & store ----------
@@ -1491,19 +1373,66 @@ async fn steam_search(app: AppHandle, q: String) -> Result<serde_json::Value, St
 
 // ---------- HowLongToBeat ----------
 
+type HltbCache = HashMap<String, Option<meta::Hltb>>;
+
+#[tauri::command]
+fn get_hltb(st: State<AppState>) -> HltbCache {
+    load(&st.dir.join("hltb.json"))
+}
+
 #[tauri::command]
 async fn hltb(app: AppHandle, id: String) -> Result<Option<meta::Hltb>, String> {
+    static WRITE: Mutex<()> = Mutex::new(());
     let st = app.state::<AppState>();
     let p = st.dir.join("hltb.json");
-    let mut cache: HashMap<String, Option<meta::Hltb>> = load(&p);
-    if let Some(v) = cache.get(&id) {
-        return Ok(v.clone());
+    if let Some(v) = load::<HltbCache>(&p).remove(&id) {
+        return Ok(v);
+    }
+    if vigie::sandbox().is_some() {
+        return Err("Mode test : pas de réseau".into());
     }
     let name = st.lib.lock().unwrap().iter().find(|g| g.id == id).map(|g| g.name.clone()).ok_or("Jeu introuvable")?;
     let r = meta::hltb(&st.http.clone(), &name).await?;
+    let _g = WRITE.lock().unwrap();
+    let mut cache: HltbCache = load(&p); // read again: another answer may have been written meanwhile
     cache.insert(id, r.clone());
     save(&p, &cache);
     Ok(r)
+}
+
+/// Average durations still missing, the most useful first: the queue, games being played, then installed
+/// games not started yet. One at a time, far apart, never during a game.
+fn hltb_next(u: &User, lib: &[Game], known: &HltbCache) -> Option<String> {
+    let real = |g: &&Game| g.enriched && !g.tags.iter().any(|t| t == "Logiciel" || t == "Démo" || t == "Extra") && !u.hidden.contains(&g.id);
+    let missing = |id: &&String| !known.contains_key(*id) && lib.iter().any(|g| &g.id == *id);
+    let playing = u.status.iter().filter(|(_, v)| v.get("s").and_then(|s| s.as_str()) == Some("playing")).map(|(id, _)| id);
+    if let Some(id) = u.queue.iter().chain(playing).find(missing) {
+        return Some(id.clone());
+    }
+    lib.iter().filter(real).find(|g| g.installed && g.playtime_min < 60 && !u.status.contains_key(&g.id) && !known.contains_key(&g.id)).map(|g| g.id.clone())
+}
+
+async fn watch_hltb(app: AppHandle) {
+    let wait = |s| tokio::time::sleep(std::time::Duration::from_secs(s));
+    loop {
+        wait(90).await;
+        if sessions::any() || vigie::sandbox().is_some() {
+            continue;
+        }
+        let next = {
+            let st = app.state::<AppState>();
+            let (u, known) = (user(&st), load::<HltbCache>(&st.dir.join("hltb.json")));
+            let lib = st.lib.lock().unwrap();
+            hltb_next(&u, &lib, &known)
+        };
+        match next {
+            None => wait(1800).await,
+            Some(id) => match hltb(app.clone(), id.clone()).await {
+                Ok(v) => { let _ = app.emit("hltb", serde_json::json!({ "id": id, "v": v })); }
+                Err(_) => wait(3600).await, // unreachable or too many requests: much later
+            },
+        }
+    }
 }
 
 // ---------- self-update ----------
@@ -1535,11 +1464,7 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
-    let st = app.state::<AppState>();
-    // a game followed by track() or a hand-added exe timed by watch_pc: its session would be lost
-    let running: HashSet<String> = win::exe_paths().into_iter().collect();
-    let pc_running = customs(&st).iter().any(|c| running.contains(&c.exe.to_lowercase()));
-    if !st.tracking.lock().unwrap().is_empty() || pc_running {
+    if sessions::any() {
         return Err("Une partie est en cours : la mise à jour attendra qu'elle soit finie".into());
     }
     let url = update_url(&app.state::<AppState>()).ok_or("Aucune source de mise à jour configurée")?;
@@ -1625,9 +1550,37 @@ fn take_cli() -> Vec<serde_json::Value> {
     std::mem::take(&mut q.1).iter().map(cli_json).collect()
 }
 
+/// A new page is about to load: commands wait for it.
+fn cli_wait() {
+    CLI_Q.lock().unwrap().0 = false;
+}
+
+/// A game asked from outside. With no window on screen the page is not needed (nor opened), except for a
+/// question: its exe changed since it was added.
+fn play_from_outside(app: &AppHandle, id: String) {
+    if app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        return deliver(app, Cli::Play(id));
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match play(app.clone(), id.clone(), false).await {
+            Err(e) if e == "exe-changed" => {
+                window::show(&app, true);
+                deliver(&app, Cli::Play(id));
+            }
+            Err(e) => {
+                let fr = user(&app.state::<AppState>()).lang == "fr";
+                let refused = if fr { "Lancement annulé : droits admin refusés" } else { "Launch cancelled: admin rights refused" };
+                tell(&app, "error", if e == win::UAC_REFUSED { refused } else { &e });
+            }
+            Ok(()) => {}
+        }
+    });
+}
+
 #[tauri::command]
 fn show_window(app: AppHandle) {
-    show_main(&app);
+    window::show(&app, true);
 }
 
 /// A second `Ultimate.exe` start: its command line, handled here. A play request never opens the window.
@@ -1635,14 +1588,14 @@ fn on_second_start(app: &AppHandle, args: &[String]) {
     match parse_cli(args) {
         Ok(Some(Cli::Play(id))) => {
             if app.state::<AppState>().lib.lock().unwrap().iter().any(|g| g.id == id) {
-                deliver(app, Cli::Play(id));
+                play_from_outside(app, id);
             }
         }
         Ok(Some(Cli::Pick)) => {
-            show_main(app);
+            window::show(app, true);
             deliver(app, Cli::Pick);
         }
-        _ => show_main(app),
+        _ => window::show(app, true),
     }
 }
 
@@ -1669,17 +1622,6 @@ fn check_cli(args: &[String], data_dir: &std::path::Path) -> Option<Cli> {
             eprintln!("Ultimate: {e}");
             std::process::exit(2);
         }
-    }
-}
-
-fn show_main(app: &AppHandle) {
-    if vigie::sandbox().is_some() {
-        return; // automated test: the window stays invisible
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
     }
 }
 
@@ -1739,9 +1681,11 @@ pub fn run() {
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 let app = w.app_handle();
+                api.prevent_close();
                 if user(&app.state::<AppState>()).close_to_tray {
-                    api.prevent_close();
-                    let _ = w.hide();
+                    window::hide(app);
+                } else {
+                    app.exit(0);
                 }
             }
         })
@@ -1760,7 +1704,6 @@ pub fn run() {
                 ach_busy: Mutex::new(false),
                 http: meta::client(),
                 tracked: Mutex::new(tracked),
-                tracking: Mutex::new(HashSet::new()),
                 achsum: Mutex::new(achsum),
             });
             socle::watch(app.handle().clone());
@@ -1774,30 +1717,43 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
-                    "open" => show_main(app),
+                    "open" => window::show(app, true),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-                        show_main(tray.app_handle());
+                        window::show(tray.app_handle(), true);
                     }
                 })
                 .build(app)?;
-            // the window is created invisible: no flash when Ultimate starts for a game or in the tray
-            if !hidden && vigie::sandbox().is_none() {
-                show_main(app.handle());
+            // started for a game or in the tray: no window at all
+            if !hidden {
+                window::show(app.handle(), true);
             }
-            if let Some(c) = cli {
-                deliver(app.handle(), c);
+            match cli {
+                Some(Cli::Play(id)) => play_from_outside(app.handle(), id),
+                Some(c) => deliver(app.handle(), c),
+                None => {}
+            }
+            if hidden {
+                // no page to ask for it
+                tauri::async_runtime::spawn(refresh(app.handle().clone(), None));
             }
             tauri::async_runtime::spawn(watch_deals(app.handle().clone()));
-            watch_pc(app.handle().clone());
+            tauri::async_runtime::spawn(watch_hltb(app.handle().clone()));
+            sessions::watch(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_history, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, test_mode, hw_info, game_settings, apply_settings, restore_settings, socle::socle_read, socle::socle_backup])
-        .run(ctx)
-        .expect("erreur au lancement");
+        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_activity, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, get_hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, window::boot_info, test_mode, hw_info, game_settings, apply_settings, restore_settings, socle::socle_read, socle::socle_backup])
+        .build(ctx)
+        .expect("erreur au lancement")
+        .run(|_, e| {
+            // the last window closing does not end Ultimate (see window.rs); Quit and updates give a code
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = e {
+                api.prevent_exit();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1824,13 +1780,6 @@ mod tests {
         assert!(super::parse_cli(&a(&["u.exe", "--play", "a\nb"])).is_err());
     }
 
-    #[test]
-    fn ymd_dates() {
-        assert_eq!(super::ymd(0), "1970-01-01");
-        assert_eq!(super::ymd(1710432249), "2024-03-14");
-        assert_eq!(super::ymd(951782400), "2000-02-29");
-    }
-
     /// Same cases as tests/admin.mjs: Rust and the front decide alike.
     #[test]
     fn admin_decision_matches_the_front() {
@@ -1855,6 +1804,20 @@ mod tests {
         assert_ne!(a, b);
         let _ = std::fs::remove_file(&f);
         assert!(super::exe_fingerprint(&f.to_string_lossy()).is_none());
+    }
+
+    #[test]
+    fn durations_asked_in_order() {
+        let g = |id: &str, installed: bool, playtime_min: u64| super::Game { id: id.into(), installed, playtime_min, enriched: true, ..Default::default() };
+        let lib = [g("a", true, 0), g("b", false, 0), g("c", true, 900), g("d", true, 5)];
+        let mut u = super::User { queue: vec!["gone".into(), "b".into()], ..Default::default() };
+        u.status.insert("c".into(), serde_json::json!({ "s": "playing" }));
+        let mut known = super::HltbCache::new();
+        for want in [Some("b"), Some("c"), Some("a"), Some("d"), None] {
+            let n = super::hltb_next(&u, &lib, &known);
+            assert_eq!(n.as_deref(), want);
+            if let Some(id) = n { known.insert(id, None); }
+        }
     }
 
     #[test]
@@ -1906,7 +1869,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_string_lossy().to_string();
         let mut v = serde_json::json!({"v":1,"items":[
             {"kind":"node","label":"vite","ram_mo":47,"projet":root},
-            {"kind":"node","label":"npm run dev","ram_mo":800,"projet":"C:/Dev/x"},
+            {"kind":"node","label":"npm run dev","ram_mo":800,"projet":"D:/x"},
             {"kind":"wsl","label":"WSL","ram_mo":900,"projet":null}],"total_mo":1747});
         assert!(super::own_dev_servers(&mut v));
         assert_eq!(v["items"].as_array().unwrap().len(), 2);

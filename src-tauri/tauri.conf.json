@@ -19,7 +19,9 @@
         "minWidth": 960,
         "minHeight": 620,
         "backgroundColor": "#0A0A0C",
-        "visible": false
+        "visible": false,
+        "create": false,
+        "scrollBarStyle": "fluentOverlay"
       }
     ],
     "security": {

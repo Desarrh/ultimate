@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
 import { choose, genres } from './pick.js';
+import { calendar } from './recap.js';
 import { resolve as resolveShared } from './shared.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
 import { canAdmin, isAdmin as adminFor } from './admin.js';
@@ -16,7 +17,7 @@ import { SLIDER, cpuShort, recommend, sheetFor } from './tuning.js';
 const PS = LANG === 'en' ? '' : ' '; // space before % in French only
 
 const S = {
-  games: [], memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, history: {},
+  games: [], memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, days: {},
   acc: { steamKey: false, steamId: null, epic: null },
   user: { collections: [], favorites: [], hidden: [], closeToTray: true, autostart: false, notify: true, autoBackup: true, backupDir: null },
   friends: null, wishlist: null,
@@ -28,6 +29,7 @@ const P = (() => {
   const d = { wp: 'auto', wpGame: '', wpBlur: 0, wpDim: 45, big: false, accentMode: 'dyn', accentFixed: '#FF6B9A', size: 'M', glass: true, motion: true, follow: true };
   try { return { ...d, ...JSON.parse(localStorage.getItem('prefs') || '{}') }; } catch { return d; }
 })();
+const ls = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } } };
 const savePrefs = () => { try { localStorage.setItem('prefs', JSON.stringify(P)); } catch { /* ignore */ } };
 let wpPath = null, wpTint = null; // custom wallpaper and its dominant colours [accent, deep]
 const loadWpTint = async () => { wpTint = wpPath ? await invoke('image_accent', { path: wpPath }).catch(() => null) : null; };
@@ -745,7 +747,7 @@ function reviewPanel(g) {
       <button class="heart" data-act="heart" aria-pressed="${!!r.heart}" aria-label="Coup de cœur">${heartSvg(!!r.heart)}</button>
       ${r.stars ? `<span class="rv">${dec(r.stars)}</span>` : ''}</div>
     <label for="review-ta" class="sr">Avis</label>
-    <textarea id="review-ta" rows="6" placeholder="Écris quelque chose…">${esc(r.review || '')}</textarea>
+    <textarea id="review-ta" rows="6" placeholder="Écris quelque chose…">${esc(draft(g, 'review') ?? (r.review || ''))}</textarea>
     <div class="btns"><button class="save" data-act="save-review">Enregistrer</button></div>
   </div>`;
 }
@@ -841,12 +843,14 @@ function setTune(g, patch) {
   renderGame();
 }
 
+// The window can be closed at any time to free its memory (see window.rs): a text being written is kept.
+const draft = (g, kind) => { const d = ls.get('draft'); return d && d.id === g.id && d.kind === kind ? d.text : null; };
 function memoPanel(g) {
-  const memo = S.memos[g.id] || '';
+  const memo = S.memos[g.id] || '', dr = draft(g, 'memo');
   return `<div class="memo-tab">
     <label for="memo-ta" class="sr">Mémo</label>
-    <textarea id="memo-ta" rows="6" placeholder="Écris quelque chose…">${esc(memo)}</textarea>
-    <div class="btns"><button class="save" data-act="save-memo">Enregistrer</button><span class="muted" id="memo-state">${memo ? 'Enregistré' : ''}</span></div>
+    <textarea id="memo-ta" rows="6" placeholder="Écris quelque chose…">${esc(dr ?? memo)}</textarea>
+    <div class="btns"><button class="save" data-act="save-memo">Enregistrer</button><span class="muted" id="memo-state">${dr !== null ? 'Non enregistré' : memo ? 'Enregistré' : ''}</span></div>
   </div>`;
 }
 
@@ -985,17 +989,11 @@ function renderStats() {
   const bySrc = Object.keys(SRC).map((k) => [k, played.filter((g) => g.source === k).reduce((s, g) => s + g.playtimeMin, 0)]).filter(([, v]) => v);
   const year = new Date().getFullYear();
   const thisYear = all.filter((g) => g.lastPlayed && new Date(g.lastPlayed * 1000).getFullYear() === year);
-  // daily minutes from snapshots
-  const days = Object.keys(S.history).sort();
-  const daily = [];
-  for (let i = 1; i < days.length; i++) {
-    const a = S.history[days[i - 1]], b = S.history[days[i]];
-    let m = 0; for (const id in b) m += Math.max(0, b[id] - (a[id] || 0));
-    daily.push([days[i], m]);
-  }
+  const daily = calendar(S.days).filter(Boolean).map((d) => [d.key, d.min]);
   const last30 = daily.slice(-30);
   const dmax = Math.max(60, ...last30.map((d) => d[1]));
-  let streak = 0; for (let i = daily.length - 1; i >= 0 && daily[i][1] > 0; i--) streak++;
+  // today not played yet does not break the streak
+  let streak = 0; for (let i = daily.length - (daily.at(-1)[1] ? 1 : 2); i >= 0 && daily[i][1] > 0; i--) streak++;
   const recentTop = [...all].filter((g) => g.recentMin).sort((a, b) => b.recentMin - a.recentMin).slice(0, 6);
   $('#stats').innerHTML = `
     <section class="home-head"><div><h1>Statistiques</h1></div>
@@ -1012,7 +1010,7 @@ function renderStats() {
       </section>
       <div style="display:flex;flex-direction:column;gap:20px">
         <section class="panel glass sbox"><h3>30 derniers jours</h3>
-          ${last30.length > 1 ? `<div class="vbars">${last30.map(([d, m]) => `<span title="${d} · ${fmtH(m)}" style="height:${Math.max(2, (m / dmax) * 100)}%"></span>`).join('')}</div>`
+          ${last30.some((d) => d[1]) ? `<div class="vbars">${last30.map(([d, m]) => `<span title="${d} · ${fmtH(m)}" style="height:${Math.max(2, (m / dmax) * 100)}%"></span>`).join('')}</div>`
             : '<span class="muted">Dès demain.</span>'}
           ${recentTop.length ? `<h3 style="margin-top:12px">Ces 2 semaines</h3>${recentTop.map((g) => `<span class="mini"><b>${esc(g.name)}</b><span>${fmtH(g.recentMin)}</span></span>`).join('')}` : ''}
         </section>
@@ -1124,6 +1122,7 @@ function renderModal() {
       <div class="box"><h3>Général</h3>
         <div class="srow"><span>Langue</span>${seg('lang', LANG, [['en', 'English'], ['fr', 'Français']], 'Langue')}</div>
         ${tog('closeToTray', 'Garder en fond à la fermeture')}
+        ${tog('closeInGame', 'Fermer la fenêtre pendant une partie (libère la mémoire)')}
         ${tog('autostart', 'Lancer avec Windows')}
         ${tog('notify', 'Notifications')}
         ${ltog('big', 'Mode manette')}
@@ -1206,7 +1205,10 @@ function select(id) {
   S.sel = id; S.view = 'game'; S.openNews = 0; S.menu = null; S.sub = null; S.achF = 'all'; S.tab = 'ach'; S.achShow = 9;
   render();
   window.scrollTo({ top: 0 });
-  const g = cur();
+  loadGame(cur());
+}
+/** What the game page shows beyond the library. */
+function loadGame(g) {
   ensureNews(g); ensureAch(g); ensureHltb(g); if (g?.source === 'steam') ensureShots(g);
   if (g?.installed) { devFetch(); memFetch(g); }
 }
@@ -1234,12 +1236,15 @@ async function refresh(force = false) {
   try { await invoke('refresh', { force }); } catch (e) { toast(String(e)); }
   S.busy = false; $('#refresh-btn').classList.remove('spin'); if (S.view === 'home') renderHome();
   invoke('sync_achievements').catch(() => {});
-  invoke('get_history').then((h) => { S.history = h || {}; }).catch(() => {});
+  loadActivity();
 }
+/** Minutes per day and per game (activity.rs). */
+const loadActivity = () => invoke('get_activity').then((d) => { S.days = d || {}; if (S.view === 'stats') renderStats(); }).catch(() => {});
 
 async function saveMemo() {
   const g = cur(); const ta = $('#memo-ta'); if (!g || !ta) return;
   const text = ta.value.trim();
+  ls.set('draft', null);
   await invoke('set_memo', { id: g.id, text });
   if (text) S.memos[g.id] = text; else delete S.memos[g.id];
   S.homeDirty = true;
@@ -1272,7 +1277,7 @@ async function loadAccounts() { try { S.acc = await invoke('accounts_status'); }
 async function loadSocial() {
   if (!S.acc.steamKey) { S.friends = []; return; }
   invoke('friends').then((f) => { S.friends = f; renderTop(); renderFriends(); }).catch(() => { S.friends = []; });
-  invoke('wishlist').then((w) => { S.wishlist = w; if (S.view === 'home') renderHome(); }).catch(() => { S.wishlist = []; });
+  cached('wishlist', (w) => { S.wishlist = w; if (S.view === 'home') renderHome(); });
 }
 async function setBig(on) {
   P.big = on; savePrefs();
@@ -1291,7 +1296,7 @@ document.addEventListener('click', async (e) => {
     case 'play': launch(g, el); return;
     case 'home': goHome(); return;
     case 'stats': S.menu = null; S.view = S.view === 'stats' ? 'home' : 'stats';
-      invoke('get_history').then((h) => { S.history = h || {}; if (S.view === 'stats') renderStats(); }).catch(() => {});
+      loadActivity();
       render(); window.scrollTo({ top: 0 }); return;
     case 'folder': if (g) invoke('open_folder', { id: g.id }).catch((err) => toast(String(err))); break;
     case 'openfile': invoke('open_path', { path: v }).catch((err) => toast(String(err))); return;
@@ -1391,6 +1396,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'save-review': {
       const cur0 = rating(g.id) || {};
+      ls.set('draft', null);
       S.user.ratings = { ...(S.user.ratings || {}), [g.id]: { ...cur0, review: $('#review-ta').value.trim(), date: Math.floor(Date.now() / 1000) } };
       saveUser(); toast('Enregistré'); renderGame(); return;
     }
@@ -1533,6 +1539,7 @@ function back() {
 document.addEventListener('input', (e) => {
   const id = e.target.id;
   if (id === 'memo-ta') $('#memo-state').textContent = 'Non enregistré';
+  if ((id === 'memo-ta' || id === 'review-ta') && cur()) ls.set('draft', { id: cur().id, kind: id.split('-')[0], text: e.target.value });
   if (id === 'tune-s' && cur()) setTune(cur(), { slider: +e.target.value });
   if (id === 'wp-blur' || id === 'wp-dim') {
     P[id === 'wp-blur' ? 'wpBlur' : 'wpDim'] = +e.target.value; savePrefs();
@@ -1783,6 +1790,20 @@ document.addEventListener('error', (e) => {
 
 // ---------- boot ----------
 
+// Where the user was, for a window closed then opened again while Ultimate kept running.
+const SPOT = ['view', 'sel', 'tab', 'src', 'col', 'sort', 'dir', 'layout', 'homeY'];
+let spotT;
+const keepSpot = () => { clearTimeout(spotT); spotT = setTimeout(() => ls.set('spot', { ...Object.fromEntries(SPOT.map((k) => [k, S[k]])), y: scrollY }), 300); };
+for (const ev of ['click', 'keyup', 'scroll']) addEventListener(ev, keepSpot, { passive: true });
+
+/** A store answer kept 30 minutes: opening the window again asks nothing. */
+async function cached(cmd, set) {
+  const c = ls.get(`net:${cmd}`);
+  if (c) set(c.v);
+  if (c && Date.now() - c.at < 30 * 60000) return;
+  try { const v = await invoke(cmd); ls.set(`net:${cmd}`, { at: Date.now(), v }); set(v); } catch { if (!c) set([]); }
+}
+
 // Background updates (scan, achievements, colours) arrive in bursts: rebuild the library at most
 // once per second, so hover effects under the cursor are not restarted again and again.
 let pending = null, lastPaint = 0;
@@ -1798,13 +1819,24 @@ function onLibrary(list) {
 }
 
 (async () => {
-  const [lib, memos, achsum, user] = await Promise.all([invoke('get_cached'), invoke('get_memos'), invoke('get_achsum'), invoke('get_user')]);
+  const [lib, memos, achsum, user, boot] = await Promise.all([invoke('get_cached'), invoke('get_memos'), invoke('get_achsum'), invoke('get_user'), invoke('boot_info')]);
   S.memos = memos; S.achsum = achsum; S.games = lib; S.user = { ...S.user, ...user };
   if (S.user.lang !== LANG) { S.user.lang = LANG; saveUser(); }
   startI18n();
   await checkShared(true);
   try { wpPath = await invoke('get_wallpaper'); await loadWpTint(); } catch { /* none */ }
+  const spot = boot.reopened && ls.get('spot');
+  if (spot) {
+    for (const k of SPOT) if (spot[k] !== undefined) S[k] = spot[k];
+    if (S.view === 'game' && !cur()) S.view = 'home';
+  }
   render();
+  performance.mark('ready'); // read by the reopening-time test
+  if (spot) {
+    window.scrollTo({ top: spot.y, behavior: 'instant' }); paintGrid(true);
+    if (S.view === 'game') loadGame(cur());
+    if (S.view === 'trophy') loadTrophyDates();
+  }
   if (P.big) getCurrentWindow().setFullscreen(true).catch(() => {});
   await listen('library', (e) => onLibrary(e.payload));
   await listen('socle', () => checkShared());
@@ -1818,17 +1850,17 @@ function onLibrary(list) {
   await listen('cli', (e) => onCli(e.payload));
   for (const c of await invoke('take_cli').catch(() => [])) onCli(c);
   await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') renderGame(); });
+  await listen('tell', (e) => toast(e.payload.msg, 8000));
   await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });
   loadVigie();
   await listen('achsum', (e) => { S.achsum = e.payload; if (S.view === 'home') onLibrary(S.games); else S.homeDirty = true; });
   await loadAccounts();
-  refresh();
+  if (boot.scan) refresh(); else loadActivity();
   loadSocial();
-  invoke('free_games').then((f) => { S.free = f; renderFree(); if (S.view === 'home') renderHome(); }).catch(() => {});
-  invoke('steam_free_games').then((f) => { S.steamFree = f; renderFree(); if (S.view === 'home') renderHome(); }).catch(() => { S.steamFree = []; });
+  const free = (k) => (f) => { S[k] = f; renderFree(); if (S.view === 'home') renderHome(); };
+  cached('free_games', free('free')); cached('steam_free_games', free('steamFree')); cached('gog_free_games', free('gogFree'));
   invoke('app_version').then((v) => { S.version = v; }).catch(() => {});
   const checkUpdate = () => invoke('check_update').then((u) => { const isNew = u && u.version !== S.update?.version; S.update = u; renderUpdPill(); if (isNew) toast(`Ultimate ${u.version} ✓`); }).catch(() => {});
   checkUpdate();
   setInterval(checkUpdate, 24 * 3600 * 1000); // Ultimate can stay days in the tray (DIRECTION §4: once per 24 h)
-  invoke('gog_free_games').then((f) => { S.gogFree = f; renderFree(); if (S.view === 'home') renderHome(); }).catch(() => { S.gogFree = []; });
 })();

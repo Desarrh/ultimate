@@ -1,0 +1,18 @@
+import assert from 'node:assert';
+import { calendar, level, recap, shift } from '../src/recap.js';
+const days = { '2025-12-30': { a: 60 }, '2026-11-30': { a: 100 }, '2026-12-01': { a: 30, b: 45 }, '2026-12-02': { b: 200 }, '2026-12-05': { gone: 10, c: 5 } };
+const lib = { a: { id: 'a', playtimeMin: 5000, tags: ['RPG'] }, b: { id: 'b', playtimeMin: 245, tags: ['Solo', 'Tir'] }, c: { id: 'c', playtimeMin: 900, tags: [] } };
+const r = recap(days, '2026-12', { byId: (id) => lib[id], done: { b: new Date(2026, 11, 2, 23).getTime() / 1000, a: new Date(2026, 10, 2).getTime() / 1000 } });
+assert.equal(r.total, 290); assert.equal(r.days, 3); assert.equal(r.streak, 2); assert.equal(r.count, 4);
+assert.deepEqual(r.best, { key: '2026-12-02', min: 200 });
+assert.deepEqual(r.top.map((x) => [x.g.id, x.min]), [['b', 245], ['a', 30], ['c', 5]]);
+assert.deepEqual(r.fresh.map((g) => g.id), ['b'], 'c was played long before the log began');
+assert.deepEqual(r.genres, [['Tir', 245], ['RPG', 30]]); assert.deepEqual(r.done.map((g) => g.id), ['b']);
+assert.equal(recap(days, '2026', { byId: (id) => lib[id] }).total, 390);
+assert.equal(recap(days, '2024', { byId: (id) => lib[id] }).total, 0);
+assert.deepEqual([shift('2026-01', -1), shift('2026-12', 1), shift('2026', -1)], ['2025-12', '2027-01', '2025']);
+const c = calendar(days, new Date(2026, 11, 19)), d = c.filter(Boolean);
+assert.equal(d.length, 365); assert.equal(d.at(-1).key, '2026-12-19'); assert.equal(d[0].key, '2025-12-20');
+assert.equal((d[0].date.getDay() + 6) % 7, c.length - 365, 'starts on the right weekday');
+assert.equal(d.filter((x) => x.level).length, 5); assert.deepEqual([0, 10, 60, 120, 300].map(level), [0, 1, 2, 3, 4]);
+console.log('recap ok');

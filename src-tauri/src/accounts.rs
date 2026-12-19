@@ -23,9 +23,15 @@ fn entry(k: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(SERVICE, k).ok()
 }
 pub fn secret(k: &str) -> Option<String> {
+    if crate::vigie::sandbox().is_some() {
+        return None; // automated test: never the user's accounts
+    }
     entry(k)?.get_password().ok().filter(|s| !s.is_empty())
 }
 pub fn set_secret(k: &str, v: &str) {
+    if crate::vigie::sandbox().is_some() {
+        return;
+    }
     if let Some(e) = entry(k) {
         let _ = if v.is_empty() { e.delete_credential() } else { e.set_password(v) };
     }

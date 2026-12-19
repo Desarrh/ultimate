@@ -47,6 +47,39 @@ fn mime(b: &[u8]) -> &'static str {
 
 const PIC_EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
 
+/// Disk cache: at most this much, the pictures unused for the longest time go first.
+const CACHE_MAX: u64 = 200 * 1024 * 1024;
+static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Trims the cache down to 80 % of `max`. A file's date is the last day it was used (see `serve`).
+fn trim(cache: &std::path::Path, max: u64) {
+    let mut l: Vec<(std::time::SystemTime, u64, PathBuf)> = fs::read_dir(cache).into_iter().flatten().flatten()
+        .filter_map(|e| { let m = e.metadata().ok().filter(|m| m.is_file())?; Some((m.modified().ok()?, m.len(), e.path())) }).collect();
+    let mut total: u64 = l.iter().map(|x| x.1).sum();
+    if total <= max {
+        return;
+    }
+    l.sort_unstable();
+    for (_, n, p) in l {
+        if total <= max / 5 * 4 {
+            break;
+        }
+        if fs::remove_file(p).is_ok() {
+            total -= n;
+        }
+    }
+}
+
+/// Every 20 MB written, and once at start.
+fn written(cache: &std::path::Path, n: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = WRITTEN.fetch_add(n + 1, Relaxed);
+    if before == 0 || before / (20 << 20) != (before + n + 1) / (20 << 20) {
+        let c = cache.to_path_buf();
+        std::thread::spawn(move || trim(&c, CACHE_MAX));
+    }
+}
+
 /// Returns (bytes, mime, status).
 pub async fn serve(cache: PathBuf, http: reqwest::Client, uri: String) -> (Vec<u8>, &'static str, u16) {
     let (path, q) = query(&uri);
@@ -70,7 +103,12 @@ pub async fn serve(cache: PathBuf, http: reqwest::Client, uri: String) -> (Vec<u
     let key = format!("{:016x}_{w}", fnv(&format!("{src}{stamp}")));
     let _ = fs::create_dir_all(&cache);
     for ext in ["jpg", "png"] {
-        if let Ok(b) = fs::read(cache.join(format!("{key}.{ext}"))) {
+        let p = cache.join(format!("{key}.{ext}"));
+        if let Ok(b) = fs::read(&p) {
+            // still in use: its date moves, once a day at most
+            if let Ok(f) = fs::metadata(&p).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default().as_secs() > 86400).and_then(|old| if old { fs::File::options().write(true).open(&p).map(Some) } else { Ok(None) }) {
+                let _ = f.map(|f| f.set_modified(std::time::SystemTime::now()));
+            }
             return (b, if ext == "png" { "image/png" } else { "image/jpeg" }, 200);
         }
     }
@@ -92,6 +130,7 @@ pub async fn serve(cache: PathBuf, http: reqwest::Client, uri: String) -> (Vec<u
     // formats the image crate cannot decode (gif, webp, bmp) are served as they are, not cached
     if m == "image/png" || m == "image/jpeg" {
         let _ = fs::write(cache.join(format!("{key}.{}", if png { "png" } else { "jpg" })), &bytes);
+        written(&cache, bytes.len() as u64);
     }
     (bytes, m, 200)
 }
@@ -144,6 +183,24 @@ mod tests {
         let small = jpeg(200, 300);
         let (b2, _) = shrink(small.clone(), 300);
         assert_eq!(b2, small, "smaller image must be served untouched");
+    }
+    #[test]
+    fn cache_keeps_the_latest_pictures() {
+        let d = std::env::temp_dir().join(format!("ultimate-img-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        for i in 0..10u64 {
+            let p = d.join(format!("{i}.jpg"));
+            fs::write(&p, vec![0u8; 100]).unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i)).unwrap();
+        }
+        trim(&d, 1000);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 10);
+        trim(&d, 500);
+        let mut left: Vec<String> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["6.jpg", "7.jpg", "8.jpg", "9.jpg"]);
+        let _ = fs::remove_dir_all(&d);
     }
     #[test]
     fn keeps_transparency_as_png() {
