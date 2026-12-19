@@ -1156,7 +1156,7 @@ function renderModal() {
       <div class="box"><h3>Lookout ${VIG.found ? '<span class="ok">✓</span>' : ''}</h3>
         ${tog('gameMode', 'Mode jeu pendant les parties', !VIG.caps.gameMode)}
         ${tog('devGuard', 'Prévenir si des serveurs de dev tournent', !VIG.caps.devState)}
-        <div class="row2"><input id="vg-path" type="text" value="${esc(u.vigiePath || '')}" placeholder="C:\\Dev\\vigie\\dist\\Lookout.exe" aria-label="Chemin de Lookout" style="flex:1"></div>
+        <div class="row2"><input id="vg-path" type="text" value="${esc(u.vigiePath || '')}" placeholder="…\\Copper\\Lookout\\Lookout.exe" aria-label="Chemin de Lookout" style="flex:1"></div>
         <span class="muted" style="font-size:12px;word-break:break-all">${VIG.found ? esc(VIG.path) + (VIG.caps.devState ? '' : ` · ${esc(T('garde-fou dev : Lookout trop ancien', 'dev guard: Lookout too old'))}`) : 'Lookout introuvable : options inactives.'}</span>
       </div>
 

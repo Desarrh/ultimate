@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts a test Ultimate that never disturbs the user (rule 0 in C:\Dev\DIRECTION.md):
+# Starts a test Ultimate that never disturbs the user (rule 0 in ../DIRECTION.md):
 # separate profile (dev.local.launcher.qa), window created invisible and without focus, --hidden,
 # ULTIMATE_TEST_SANDBOX (no real game, no real Vigie, no notification, never closes the installed
 # Ultimate), low-priority build. Then drive it with: node tests/qol.mjs <out> <calls.log>

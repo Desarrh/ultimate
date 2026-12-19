@@ -166,9 +166,9 @@ Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` 
 
 ### Vigie (`vigie.rs`)
 
-Vigie (`C:\Dev\vigie`, egui) est le gestionnaire de tâches maison. Ultimate fonctionne sans lui : absent, ancien, lent ou en échec, rien ne s'affiche et les options sont grisées.
+Vigie (dossier voisin `vigie`, egui ; devenu Lookout) est le gestionnaire de tâches maison. Ultimate fonctionne sans lui : absent, ancien, lent ou en échec, rien ne s'affiche et les options sont grisées.
 
-- **Recherche** : `vigiePath` (réglage), puis `C:\Dev\vigie\dist\Vigie.exe`, puis le dossier d'Ultimate. Seul un fichier `Vigie.exe` portant le marqueur `VigieCli` est exécuté (`C:\Dev` est inscriptible par tout compte local).
+- **Recherche** : `vigiePath` (réglage), puis `..\vigie\dist` à côté du dossier du projet (seulement si l'exe tourne depuis `src-tauri\target\…`), puis `%LOCALAPPDATA%\Programs\Copper\Lookout\`, puis le dossier d'Ultimate. Seul un fichier `Lookout.exe` (ou `Vigie.exe`) portant le marqueur `VigieCli` est exécuté.
 - **Capacités** : la ressource de version `VigieCli` liste les commandes comprises (lue une fois par date de modification). `--avant-jeu` et `--apres-jeu` sont envoyés à tout Vigie marqué (tous les Vigie distribués les connaissent) ; les autres drapeaux seulement s'ils figurent dans la liste, car un Vigie qui ne les connaît pas ouvrirait sa fenêtre.
 - **Appel** : sans fenêtre, sortie lue par un canal, délai puis arrêt du processus.
 
@@ -226,7 +226,7 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 
 **Mode test** : avec la variable `ULTIMATE_TEST_SANDBOX=<dossier>`, Ultimate ne lance aucun jeu et n'appelle aucun Vigie hors de ce dossier, n'envoie aucune notification et ne ferme aucune autre instance. Le fichier de Cyberpunk utilisé est `<dossier>\cp2077\UserSettings.json`. `tests/qol.mjs` s'arrête si ce mode n'est pas actif.
 
-**Lancer l'app de test** : `tests/qa-start.sh C:\Dev\Launcher\.qa` construit le faux jeu et le faux Vigie (`tests/fakes`), puis lance une instance séparée (profil `dev.local.launcher.qa`) sans fenêtre visible ni focus, compilée en priorité basse. Le dossier de test est sous `C:\Dev` : depuis l'app Claude, les nouveaux fichiers écrits dans AppData vont dans un cache de paquet invisible pour l'utilisateur (virtualisation MSIX). Une instance neuve par passage.
+**Lancer l'app de test** : `tests/qa-start.sh .qa` construit le faux jeu et le faux Vigie (`tests/fakes`), puis lance une instance séparée (profil `dev.local.launcher.qa`) sans fenêtre visible ni focus, compilée en priorité basse. Le dossier de test est dans le projet : depuis l'app Claude, les nouveaux fichiers écrits dans AppData vont dans un cache de paquet invisible pour l'utilisateur (virtualisation MSIX). Une instance neuve par passage.
 
 ## 11. Pistes
 

@@ -3,7 +3,7 @@
 // l'écran : le test pilote la page par DevTools, sans souris ni clavier système).
 // Prérequis : appli lancée avec ULTIMATE_TEST_SANDBOX=<dossier> (sinon le test s'arrête) et, sur un profil de test, un jeu ajouté « Zork Fakegame QA » (petit exe qui dort, dans le bac à sable,
 // admin désactivé) et `vigiePath` vers le faux Vigie.exe (tests/fakes, construit par qa-start.sh) qui journalise ses appels dans calls.log :
-// Bac à sable conseillé : C:\Dev\Launcher\.qa (hors AppData, donc hors virtualisation MSIX ; ignoré par git).
+// Bac à sable conseillé : le dossier .qa du projet (hors AppData, donc hors virtualisation MSIX ; ignoré par git).
 // Une appli de test fraîche par passage (relancer qa-start.sh) : les caches de la page faussent un 2e passage.
 // node tests/qol.mjs <dossier captures> <calls.log>
 import puppeteer from 'puppeteer-core';

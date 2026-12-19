@@ -1,10 +1,10 @@
 import { resolve, isDark } from '../src/shared.js';
 import assert from 'node:assert/strict';
 
-const sample = { fond: { source: { type: 'image', chemin: 'C:\\Dev\\maquettes\\socle-072\\image-essai.jpg' }, flou: 0, voile: 0, verre: 0.65, exact: true, flou_verre: 0.17, cadrage: 'Remplir', ancre: [0.5, 0.4] },
+const sample = { fond: { source: { type: 'image', chemin: 'D:\\images\\image-essai.jpg' }, flou: 0, voile: 0, verre: 0.65, exact: true, flou_verre: 0.17, cadrage: 'Remplir', ancre: [0.5, 0.4] },
   accent: 'image', theme: 'sombre', animations: true, police: 'Arial', taille_texte: 1, densite: 'normale', arrondi: 12, couleurs: { principale: 1779234, secondaire: 2372397 },
-  aspect: { neutre: false, verre: null, accent: [4114101, 1012582], accent_image: ['C:\\Dev\\maquettes\\socle-072\\image-essai.jpg', 7520970] } };
-const r = resolve(sample, { sys: false, image: 'C:\\Dev\\maquettes\\socle-072\\image-essai.jpg' });
+  aspect: { neutre: false, verre: null, accent: [4114101, 1012582], accent_image: ['D:\\images\\image-essai.jpg', 7520970] } };
+const r = resolve(sample, { sys: false, image: 'D:\\images\\image-essai.jpg' });
 assert.equal(r.dark, true); assert.equal(r.exact, true);
 assert.equal(r.vars['--ga'], '0.65'); assert.equal(r.vars['--sa'], '0.65'); // exact: held as chosen
 assert.equal(r.vars['--rk'], '1'); assert.equal(r.font, 'Arial'); assert.equal(r.bg.fit, 'cover'); assert.equal(r.bg.pos, '50% 40%');

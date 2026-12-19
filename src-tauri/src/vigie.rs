@@ -50,7 +50,24 @@ pub fn allowed(p: &Path) -> bool {
 /// Exe names of Lookout: the current one, then its former name (Vigie).
 const NAMES: [&str; 2] = ["Lookout.exe", "Vigie.exe"];
 
-/// Configured path first (file or folder), then the dev build, then next to Ultimate. Only a file
+/// Where Lookout usually is, from the folder of the running Ultimate: the sibling project when Ultimate
+/// runs from its own project (`<root>\Launcher\src-tauri\target\<profile>`), then the installed one,
+/// then next to Ultimate.
+fn usual_dirs(here: Option<&Path>, local_appdata: Option<&Path>) -> Vec<PathBuf> {
+    let mut d = vec![];
+    if let Some(h) = here {
+        let up = |n: usize| h.ancestors().nth(n);
+        let named = |n: usize, name: &str| up(n).and_then(Path::file_name).is_some_and(|f| f.eq_ignore_ascii_case(name));
+        if named(1, "target") && named(2, "src-tauri") {
+            d.extend(up(4).map(|root| root.join(r"vigie\dist")));
+        }
+    }
+    d.extend(local_appdata.map(|l| l.join(r"Programs\Copper\Lookout")));
+    d.extend(here.map(Path::to_path_buf));
+    d
+}
+
+/// Configured path first (file or folder), then the usual folders. Only a file
 /// named `Lookout.exe` (or `Vigie.exe`, its former name) carrying the VigieCli marker is used: the
 /// settings must not become a way to start any program.
 pub fn find(configured: Option<&str>) -> Option<PathBuf> {
@@ -65,15 +82,12 @@ pub fn find(configured: Option<&str>) -> Option<PathBuf> {
             }
         }
     }
-    for n in NAMES {
-        c.push(Path::new(r"C:\Dev\vigie\dist").join(n));
+    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+    for d in usual_dirs(here.as_deref(), local.as_deref()) {
+        c.extend(NAMES.iter().map(|n| d.join(n)));
     }
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        for n in NAMES {
-            c.push(d.join(n));
-        }
-    }
-    // whatever its place (C:\Dev is writable by any local account), only a Lookout.exe / Vigie.exe carrying
+    // whatever its place, only a Lookout.exe / Vigie.exe carrying
     // the VigieCli marker is ever run
     c.into_iter().find(|p| p.is_file() && allowed(p) && caps(p).marked)
 }
@@ -188,6 +202,19 @@ mod tests {
         assert!(parse_game_memory(r#"{"connu":false,"disponible_mo":27318,"v":1}"#).is_none());
         assert!(parse_game_memory(r#"{"v":1,"connu":true,"pic_mo":4000,"disponible_mo":7600,"manque_mo":0}"#).is_none());
         assert!(parse_game_memory("").is_none());
+    }
+
+    #[test]
+    fn usual_places() {
+        let p = Path::new;
+        let l = Some(p(r"C:\Users\x\AppData\Local"));
+        let inst = p(r"C:\Users\x\AppData\Local\Programs\Copper\Lookout");
+        // from the project folder, wherever it is
+        let d = usual_dirs(Some(p(r"J:\a\Launcher\src-tauri\target\release")), l);
+        assert_eq!(d, [p(r"J:\a\vigie\dist"), inst, p(r"J:\a\Launcher\src-tauri\target\release")]);
+        // installed: no guess outside the two known folders
+        let d = usual_dirs(Some(p(r"D:\b\c\d\Ultimate")), l);
+        assert_eq!(d, [inst, p(r"D:\b\c\d\Ultimate")]);
     }
 
     #[test]
