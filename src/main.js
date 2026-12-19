@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
 import { choose, genres } from './pick.js';
+import { STATUSES, matchStatus } from './plan.js';
 import { calendar } from './recap.js';
 import { resolve as resolveShared } from './shared.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
@@ -21,7 +22,7 @@ const S = {
   acc: { steamKey: false, steamId: null, epic: null },
   user: { collections: [], favorites: [], hidden: [], closeToTray: true, autostart: false, notify: true, autoBackup: true, backupDir: null },
   friends: null, wishlist: null,
-  view: 'home', sel: null, q: '', src: 'all', col: 'Tout', sort: 'recent', dir: 'desc', layout: 'grid', layoutPinned: false, achShow: 9, homeDirty: false, trophyDates: {},
+  view: 'home', sel: null, q: '', src: 'all', col: 'Tout', sort: 'recent', dir: 'desc', layout: 'grid', layoutPinned: false, achShow: 9, homeDirty: false, trophyDates: {}, st: '', vn: '',
   tab: 'ach', achF: 'all', openNews: 0, pal: null, menu: null, sub: null, showSoft: false, busy: false, modal: null, homeY: 0,
 };
 const $ = (s) => document.querySelector(s);
@@ -91,6 +92,32 @@ const icon = {
   crown: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-1.8 11H4.8z"/></svg>',
 };
 
+// ---------- game statuses, and the views of the library that use them ----------
+const ST = { playing: [T('En cours', 'Playing'), '#8DB8FF'], done: [T('Fini', 'Finished'), '#6EE7A8'], paused: [T('En pause', 'On hold'), '#FFB020'], dropped: [T('Abandonné', 'Dropped'), '#B8B8C0'], endless: [T('Sans fin', 'Endless'), '#D9A6F5'] };
+const stat = (g) => { const v = S.user.status?.[g.id]?.s; return ST[v] ? v : undefined; };
+const stChip = (g) => { const v = stat(g); return v ? `<span class="stb" data-notr style="color:${ST[v][1]}">${esc(ST[v][0])}</span>` : ''; };
+function setStatus(g, v) {
+  const m = { ...(S.user.status || {}) };
+  if (!v || stat(g) === v) delete m[g.id]; else m[g.id] = { s: v, at: Math.floor(Date.now() / 1000) };
+  S.user.status = m; saveUser();
+}
+const inView = (g) => !S.st || (isGame(g) && matchStatus(S.st, stat(g), g));
+const viewName = () => S.vn || (S.st === 'backlog' ? 'Backlog' : ST[S.st]?.[0] || '');
+/** What a saved view keeps: the filters and the sort, never the games themselves. */
+const VIEW = ['st', 'src', 'col', 'sort', 'dir', 'layout'];
+function viewBar() {
+  const pool = S.games.filter((g) => isGame(g) && (S.src === 'all' || g.source === S.src));
+  const n = (k) => pool.filter((g) => matchStatus(k, stat(g), g)).length;
+  const b = (act, v, label, count, on, color) => `<button class="vw" data-act="${act}" data-v="${esc(v)}" aria-pressed="${on}">${color ? `<span class="cdot" style="background:${color}"></span>` : ''}${esc(label)}${count === '' ? '' : `<span class="n">${count}</span>`}</button>`;
+  return `<div class="views glass" role="group" aria-label="${esc(T('Vues', 'Views'))}" data-notr>
+    ${b('st', 'backlog', 'Backlog', n('backlog'), !S.vn && S.st === 'backlog')}
+    ${STATUSES.map((k) => [k, n(k)]).filter(([k, c]) => c || k === 'playing' || S.st === k).map(([k, c]) => b('st', k, ST[k][0], c, !S.vn && S.st === k, ST[k][1])).join('')}
+    ${(S.user.views || []).map((v) => b('view', v.name, v.name, '', S.vn === v.name)).join('')}
+    ${S.vn ? `<button class="vw act" data-act="view-del">${esc(T('Supprimer la vue', 'Delete view'))}</button>`
+      : `<button class="vw act" data-act="view-new" title="${esc(T('Garder ces filtres et ce tri', 'Keep these filters and this sort'))}">+ ${esc(T('Enregistrer la vue', 'Save view'))}</button>`}
+  </div>`;
+}
+
 const cur = () => S.games.find((g) => g.id === S.sel) || null;
 const rating = (id) => S.user.ratings?.[id] || null;
 const starTxt = (v) => (v ? `★ ${dec(v)}` : '');
@@ -108,7 +135,7 @@ const isExtra = (g) => g.tags.includes('Extra');
 const isGame = (g) => !isSoft(g) && !isDemo(g) && !isExtra(g) && !isHidden(g);
 const isHidden = (g) => S.user.hidden.includes(g.id);
 const isFav = (g) => S.user.favorites.includes(g.id);
-const visible = () => S.games.filter((g) => !isExtra(g) && (S.col === 'Masqués' ? isHidden(g) : !isHidden(g)) && (!isSoft(g) || S.showSoft || S.col === 'Logiciel') && (!isDemo(g) || S.col === 'Démo' || S.col === 'Masqués'));
+const visible = () => S.games.filter((g) => !isExtra(g) && (S.col === 'Masqués' ? isHidden(g) : !isHidden(g)) && (!isSoft(g) || S.showSoft || S.col === 'Logiciel') && (!isDemo(g) || S.col === 'Démo' || S.col === 'Masqués') && inView(g));
 const pct = (id) => { const s = S.achsum[id]; return s && s[1] ? Math.round((s[0] / s[1]) * 100) : null; };
 // ---------- fuzzy search (names prepared once per game object, i.e. per "library" event) ----------
 const FZ = new WeakMap();
@@ -281,7 +308,7 @@ function cover(g) {
     <span class="art" style="background:${g.deep || '#1A1A20'}">
       <span class="ph">${esc(g.name)}</span>
       ${g.cover ? `<img src="${esc(coverSrc(g))}" alt="" data-err="remove">` : ''}
-      <span class="badges">${g.update ? `<span class="srcb upd">${icon.upd}MAJ</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}</span>
+      <span class="badges">${g.update ? `<span class="srcb upd">${icon.upd}MAJ</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}${stChip(g)}</span>
       ${memo || isFav(g) ? `<span class="memob">${isFav(g) ? `<span style="color:#FFD45C">${icon.star(true)}</span>` : icon.pen}</span>` : ''}
       ${p !== null ? `<span class="pb"><span style="width:${p}%;background:${p === 100 ? '#6EE7A8' : g.accent || '#fff'}"></span></span>` : ''}
     </span>
@@ -301,7 +328,7 @@ function listRow(g) {
   return `<button class="lrow${g.installed ? '' : ' notinst'}" data-act="sel" data-id="${esc(g.id)}" style="--g:${g.accent || '#5B9DFF'}">
     <span class="limg" style="background:${g.deep || '#1A1A20'}">${g.hero || g.cover ? `<img src="${esc(th(g.hero || g.cover, 600))}" alt="" data-err="remove">` : ''}</span>
     <span class="linfo">
-      <span class="ltitle"><b class="nm">${esc(g.name)}</b>${p === 100 ? `<span class="lcrown" title="100%">${icon.crown}</span>` : ''}${r?.stars ? `<span class="rt">${starTxt(r.stars)}</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}</span>
+      <span class="ltitle"><b class="nm">${esc(g.name)}</b>${p === 100 ? `<span class="lcrown" title="100%">${icon.crown}</span>` : ''}${r?.stars ? `<span class="rt">${starTxt(r.stars)}</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}${stChip(g)}</span>
       <span class="lstats"><span><span class="k">TEMPS DE JEU</span> ${fmtH(g.playtimeMin)}</span><span><span class="k">DERNIÈRE SESSION</span> ${esc(ago(g.lastPlayed))}</span></span>
       ${a ? `<span class="lach"><span class="k">SUCCÈS</span><span class="ln">${a[0]}/${a[1]}</span></span>
         <span class="lbar"><span style="width:${p}%;background:${p === 100 ? '#F5C84C' : 'var(--g)'}"></span></span>` : '<span class="lach muted">—</span>'}
@@ -495,6 +522,12 @@ function optsSlot() {
   const slot = $('#opts-menu'); const g = cur(); if (!slot || !g) return;
   $('[data-menu="opts"]')?.setAttribute('aria-expanded', String(S.menu === 'opts'));
   slot.innerHTML = S.menu === 'opts' ? optsMenu(g) : '';
+  const sm = $('#status-menu'); if (!sm) return;
+  $('[data-menu="status"]')?.setAttribute('aria-expanded', String(S.menu === 'status'));
+  sm.innerHTML = S.menu === 'status' ? `<div class="menu solid" role="menu" style="left:0;top:72px">
+    ${STATUSES.map((k) => `<button class="mi" role="menuitemradio" aria-checked="${stat(g) === k}" data-act="status" data-v="${k}"><span class="cdot" style="background:${ST[k][1]}"></span>${esc(ST[k][0])}${stat(g) === k ? icon.check : ''}</button>`).join('')}
+    ${stat(g) ? `<div class="sep"></div><button class="mi" data-act="status" data-v="">${esc(T('Aucun statut', 'No status'))}</button>` : ''}
+  </div>` : '';
 }
 /** Menus only: never re-render the page behind them (no layout jump). */
 function renderMenus() { sortMenu(); optsSlot(); renderFree(); renderFriends(); }
@@ -587,7 +620,7 @@ function paintHome() {
 
     <section class="lib" id="lib">
       <div class="sec-head">
-        <div><h2>${col === 'Tout' ? 'Tous les jeux' : esc(lbl(col))}</h2><span class="muted">${list.length}${S.q ? ` · « ${esc(S.q)} »` : ''}</span></div>
+        <div><h2>${S.st || S.vn ? `<span data-notr>${esc(viewName())}</span>${!S.vn && col !== 'Tout' ? ` · ${esc(X(lbl(col)))}` : ''}` : col === 'Tout' ? 'Tous les jeux' : esc(lbl(col))}</h2><span class="muted">${list.length}${S.q ? ` · « ${esc(S.q)} »` : ''}</span></div>
         <div class="row2">
           ${isCustom(col) ? `<button class="btn2" data-act="delcol" data-v="${esc(col)}">Supprimer la collection</button>` : ''}
           <button class="glass pillbtn" data-act="addgame" title=".exe, .lnk">+ Jeu</button>
@@ -602,6 +635,7 @@ function paintHome() {
           </div>
         </div>
       </div>
+      ${viewBar()}
       ${list.length ? '<div id="vgrid" class="vgrid"></div>' : `<div class="grid"><div class="empty">${S.games.length ? 'Aucun jeu ne correspond.' : S.busy ? 'Analyse…' : 'Aucun jeu détecté.'}</div></div>`}
     </section>`);
   layoutGrid();
@@ -885,6 +919,10 @@ function paintGame() {
             <button class="play" data-act="play"${isAdmin(g) ? ` title="${esc(T('Lancement en admin (UAC)', 'Runs as admin (UAC)'))}"` : ''}>${g.installed ? icon.play + 'Jouer' : icon.dl + 'Installer'}${g.installed && isAdmin(g) ? `<span class="adm">${icon.shield}</span>` : ''}</button>
             ${g.update && g.source === 'steam' ? `<button class="ghost glass" data-act="url" data-v="steam://nav/downloads">${icon.upd}Mettre à jour</button>` : ''}
             <button class="ibtn glass round" data-act="fav" aria-label="${isFav(g) ? 'Retirer des favoris' : 'Ajouter aux favoris'}" style="color:${isFav(g) ? '#FFD45C' : '#fff'}">${icon.star(isFav(g))}</button>
+            ${isSoft(g) ? '' : `<div class="anchor" data-notr>
+              <button class="ghost glass st" data-act="menu" data-menu="status" aria-expanded="${S.menu === 'status'}">${stat(g) ? `<span class="cdot" style="background:${ST[stat(g)][1]}"></span>${esc(ST[stat(g)][0])}` : esc(T('Statut', 'Status'))}${icon.chev}</button>
+              <div id="status-menu"></div>
+            </div>`}
             <div class="anchor">
               <button class="ibtn glass round" data-act="menu" data-menu="opts" aria-label="Options du jeu" aria-expanded="${S.menu === 'opts'}">${icon.opts}</button>
               <div id="opts-menu"></div>
@@ -1099,6 +1137,16 @@ function renderModal() {
     </div></div>`;
     return;
   }
+  if (S.modal === 'newview') {
+    const what = [viewName(), S.col !== 'Tout' && X(lbl(S.col)), S.src !== 'all' && SRC[S.src], `${T('tri', 'sort')} : ${X(SORTS.find((x) => x[0] === S.sort)[1])} ${arrow()}`].filter(Boolean).join(' · ');
+    m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" data-notr aria-label="${esc(T('Nouvelle vue', 'New view'))}" style="width:min(440px,100%)">
+      <h2 style="margin:0">${esc(T('Nouvelle vue', 'New view'))}</h2><span class="muted">${esc(what)}</span>
+      <label for="view-name">${esc(T('Nom', 'Name'))}</label><input id="view-name" type="text" maxlength="40" autocomplete="off">
+      <div class="row2" style="justify-content:flex-end"><button class="btn2" data-act="close-modal">${esc(T('Annuler', 'Cancel'))}</button><button class="btn2 pri" data-act="view-create">${esc(T('Enregistrer', 'Save'))}</button></div>
+      <span class="err" id="view-err"></span></div></div>`;
+    setTimeout(() => $('#view-name')?.focus(), 50);
+    return;
+  }
   if (S.modal.startsWith('newcol')) {
     const gid = S.modal.split('|')[1] || '';
     m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="Nouvelle collection" style="width:min(440px,100%)">
@@ -1290,6 +1338,8 @@ document.addEventListener('click', async (e) => {
   const inMenu = e.target.closest('.menu');
   if (!el) { if (S.menu && !inMenu) { S.menu = null; S.sub = null; renderMenus(); } return; }
   const v = el.dataset.v; const g = cur();
+  if (['src', 'col', 'gocol', 'sort', 'sortdir', 'kpi', 'layout'].includes(el.dataset.act)) S.vn = '';
+  if (['gocol', 'kpi'].includes(el.dataset.act)) S.st = '';
   switch (el.dataset.act) {
     case 'sel': S.menu = null; select(el.dataset.id); return;
     case 'play-id': e.stopPropagation(); launch(S.games.find((x) => x.id === el.dataset.id), el); return;
@@ -1335,6 +1385,21 @@ document.addEventListener('click', async (e) => {
       const i = c.ids.indexOf(g.id); if (i >= 0) c.ids.splice(i, 1); else c.ids.push(g.id);
       saveUser(); optsSlot(); return;
     }
+    case 'status': setStatus(g, v); S.menu = null; toast(v && stat(g) ? `${g.name} · ${ST[v][0]}` : T('Statut retiré', 'Status cleared')); renderGame(); return;
+    case 'st': S.st = S.st === v && !S.vn ? '' : v; S.vn = ''; renderHome(); return;
+    case 'view': {
+      const w = (S.user.views || []).find((x) => x.name === v); if (!w) return;
+      if (S.vn === v) { S.vn = ''; S.st = ''; S.col = 'Tout'; } else { for (const k of VIEW) if (w[k] !== undefined) S[k] = w[k]; S.vn = v; }
+      renderTop(); renderHome(); return;
+    }
+    case 'view-new': S.modal = 'newview'; S.menu = null; renderModal(); return;
+    case 'view-create': {
+      const name = $('#view-name').value.trim();
+      if (!name) { $('#view-err').textContent = T('Donne un nom à la vue.', 'Name the view.'); return; }
+      S.user.views = [...(S.user.views || []).filter((x) => x.name !== name), { name, ...Object.fromEntries(VIEW.map((k) => [k, S[k]])) }];
+      S.vn = name; saveUser(); S.modal = null; toast(T('Vue enregistrée', 'View saved')); render(); return;
+    }
+    case 'view-del': S.user.views = (S.user.views || []).filter((x) => x.name !== S.vn); S.vn = ''; S.st = ''; saveUser(); renderHome(); return;
     case 'newcol': S.modal = 'newcol|' + (v || ''); S.menu = null; S.newColor = PALETTE[0]; renderModal(); return;
     case 'colcolor': S.newColor = v; document.querySelectorAll('.swatch').forEach((s) => s.setAttribute('aria-pressed', String(s.dataset.v === v))); return;
     case 'createcol': {
@@ -1527,6 +1592,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F5') { e.preventDefault(); refresh(); }
   if (e.key === 'Escape') back();
   if (e.key === 'Enter' && S.modal?.startsWith('newcol') && document.activeElement?.id === 'col-name') $('[data-act="createcol"]').click();
+  if (e.key === 'Enter' && document.activeElement?.id === 'view-name') $('[data-act="view-create"]').click();
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement?.id === 'memo-ta') saveMemo();
 });
 function back() {
@@ -1657,6 +1723,7 @@ function commands() {
     if (canAdmin(g)) L.push({ t: `${g.name} · ${T('lancer en admin', 'run as admin')} : ${onoff(isAdmin(g))}`, run: () => act('admin') });
     if (g.installed) L.push({ t: `${g.name} · ${T('sauvegarder les saves', 'back up saves')}`, run: () => act('backup') });
     if (g.installed && g.installPath) L.push({ t: `${g.name} · ${T('ouvrir le dossier', 'open folder')}`, run: () => act('folder') });
+    for (const k of STATUSES) if (stat(g) !== k) L.push({ t: `${g.name} · ${T('statut', 'status')} : ${ST[k][0]}`, run: () => act('status', { v: k }) });
     L.push({ t: `${g.name} · ${T('mémo', 'notes')}`, run: () => act('tab', { v: 'memo' }) });
   }
   return L;
@@ -1791,7 +1858,7 @@ document.addEventListener('error', (e) => {
 // ---------- boot ----------
 
 // Where the user was, for a window closed then opened again while Ultimate kept running.
-const SPOT = ['view', 'sel', 'tab', 'src', 'col', 'sort', 'dir', 'layout', 'homeY'];
+const SPOT = ['st', 'vn', 'view', 'sel', 'tab', 'src', 'col', 'sort', 'dir', 'layout', 'homeY'];
 let spotT;
 const keepSpot = () => { clearTimeout(spotT); spotT = setTimeout(() => ls.set('spot', { ...Object.fromEntries(SPOT.map((k) => [k, S[k]])), y: scrollY }), 300); };
 for (const ev of ['click', 'keyup', 'scroll']) addEventListener(ev, keepSpot, { passive: true });

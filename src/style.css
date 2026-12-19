@@ -525,6 +525,17 @@ body.nomotion main { animation: none; }
 .pick-foot .tgl { color: var(--fg2); }
 #pick-btn { height: 46px; }
 
+/* statuses and views */
+.cov .badges { flex-direction: column; align-items: flex-end; }
+.stb { height: 22px; padding: 0 9px; border-radius: calc(11px * var(--rk)); background: rgba(0,0,0,.78); font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; }
+.views { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px; border-radius: calc(22px * var(--rk)); width: fit-content; max-width: 100%; margin: 0 0 20px; }
+.vw { height: 34px; padding: 0 13px; border: 0; border-radius: calc(17px * var(--rk)); background: transparent; color: var(--fg2); font-size: 13px; font-weight: 500; cursor: pointer; display: flex; align-items: center; gap: 7px; }
+.vw:hover { background: rgba(var(--ink),.08); }
+.vw[aria-pressed="true"] { background: var(--fg); color: rgb(var(--paper)); }
+.vw .n { font-size: 12px; opacity: .65; }
+.vw.act { color: var(--a); font-weight: 600; }
+.ghost.st { padding: 0 20px; }
+
 /* shared look (Socle) */
 body.sh.wp .bg-fade { background: rgba(var(--bgrgb), var(--dim, 0)); }
 body.sh-uni.home .bg { display: none; }
