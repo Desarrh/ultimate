@@ -10,8 +10,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
 import { choose, eligible, genres } from './pick.js';
 import { groupCopies } from './copies.js';
-import { STATUSES, addDays, chooseFor, matchStatus, pace, schedule } from './plan.js';
-import { calendar } from './recap.js';
+import { STATUSES, chooseFor, dayKey, matchStatus, pace, schedule } from './plan.js';
+import { calendar, recap, shift } from './recap.js';
 import { resolve as resolveShared } from './shared.js';
 import { completion, norm, prep, query, score } from './fuzzy.js';
 import { canAdmin, isAdmin as adminFor } from './admin.js';
@@ -1072,6 +1072,49 @@ function ratingsBox() {
   </section>`;
 }
 
+/** "2026-12" → « décembre 2026 » */
+const perName = (p) => (p.length === 4 ? p : new Date(+p.slice(0, 4), +p.slice(5) - 1, 1).toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' }));
+const keyDate = (k, o = { day: 'numeric', month: 'long' }) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(LOCALE, o); };
+const hm = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${String(m % 60).padStart(2, '0')}` : ''}`);
+function calendarBox() {
+  const cells = calendar(S.days), on = cells.filter((c) => c?.min), total = on.reduce((n, c) => n + c.min, 0);
+  const months = []; // label above the column where each month starts
+  cells.forEach((c, i) => { if (c && c.date.getDate() === 1) months.push([Math.floor(i / 7) + 1, c.date.toLocaleDateString(LOCALE, { month: 'short' })]); });
+  const weeks = Math.ceil(cells.length / 7), dn = (i) => new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: 'short' });
+  return `<section class="panel glass sbox calbox" data-notr><h3>${esc(T('365 derniers jours', 'Last 365 days'))}<span class="muted">${esc(T(`${on.length} jours joués · ${fmtH(total)}`, `${on.length} days played · ${fmtH(total)}`))}</span></h3>
+    <div class="cal" style="grid-template-columns:30px repeat(${weeks}, minmax(0, 1fr))">
+      ${months.map(([w, n]) => `<span class="cm" style="grid-column:${w + 1};grid-row:1">${esc(n)}</span>`).join('')}
+      ${[0, 2, 4].map((i) => `<span class="cd" style="grid-column:1;grid-row:${i + 2}">${esc(dn(i))}</span>`).join('')}
+      ${cells.map((c, i) => (c ? `<i class="l${c.level}" style="grid-column:${Math.floor(i / 7) + 2};grid-row:${i % 7 + 2}" title="${esc(`${keyDate(c.key, { weekday: 'long', day: 'numeric', month: 'long' })} · ${c.min ? hm(c.min) : T('rien', 'nothing')}`)}"></i>` : '')).join('')}
+    </div>
+    <div class="cal-k"><span>${esc(T('rien', 'none'))}</span>${[0, 1, 2, 3, 4].map((l) => `<i class="l${l}"></i>`).join('')}<span>${esc(T('3 h et plus', '3 h or more'))}</span></div></section>`;
+}
+function recapBox() {
+  const p = S.period ||= dayKey(new Date()).slice(0, 7), year = p.length === 4;
+  const done = Object.fromEntries(Object.entries(S.user.status || {}).filter(([, x]) => x.s === 'done').map(([id, x]) => [id, x.at]));
+  const r = recap(S.days, p, { byId, done }), old = recap(S.days, shift(p, -1), { byId });
+  const last = dayKey(new Date()).slice(0, p.length);
+  const names = (l) => l.map((g) => esc(g.name)).join(', ');
+  // only between two finished periods that the log covers whole
+  const prev = shift(p, -1), since = Object.keys(S.days).sort()[0] || '';
+  const diff = p < last && since && since.slice(0, p.length) < prev && old.total && r.total ? Math.round((r.total / old.total - 1) * 100) : null;
+  const fig = (v, k) => `<div><b>${v}</b><span>${esc(k)}</span></div>`;
+  const body = !r.total ? `<p class="muted">${esc(T('Aucune partie enregistrée sur cette période.', 'Nothing recorded for this period.'))}</p>` : `
+    <div class="rc-fig">${fig(fmtH(r.total), T('de jeu', 'played'))}${fig(r.days, T(r.days > 1 ? 'jours joués' : 'jour joué', r.days > 1 ? 'days played' : 'day played'))}${fig(r.count, T(r.count > 1 ? 'jeux' : 'jeu', r.count > 1 ? 'games' : 'game'))}${fig(hm(Math.round(r.total / r.days)), T('par jour joué', 'per day played'))}${fig(r.streak, T('jours d\'affilée au mieux', 'best streak, in days'))}</div>
+    <p>${r.top[0] ? `${esc(T('Surtout', 'Mostly'))} <b>${esc(r.top[0].g.name)}</b>${esc(T(` : ${hm(r.top[0].min)}, soit ${Math.round((r.top[0].min / r.total) * 100)} % de ton temps.`, `: ${hm(r.top[0].min)}, ${Math.round((r.top[0].min / r.total) * 100)}% of your time.`))}` : ''}
+      ${esc(T(`Plus grosse journée : ${keyDate(r.best.key)}, ${hm(r.best.min)}.`, `Biggest day: ${keyDate(r.best.key)}, ${hm(r.best.min)}.`))}
+      ${diff === null ? '' : esc(T(`${diff >= 0 ? `${diff} % de plus` : `${-diff} % de moins`} ${year ? 'que l\'année d\'avant' : 'que le mois d\'avant'}.`, `${diff >= 0 ? `${diff}% more` : `${-diff}% less`} than the ${year ? 'year' : 'month'} before.`))}</p>
+    <div class="rc-cols"><ol>${r.top.slice(0, year ? 10 : 5).map((x) => `<li><button data-act="sel" data-id="${esc(x.g.id)}">${esc(x.g.name)}</button><span>${hm(x.min)}</span></li>`).join('')}</ol>
+      <dl>${r.genres.length ? `<dt>${esc(T('Genres', 'Genres'))}</dt><dd>${r.genres.slice(0, 3).map(([t, m]) => `${esc(X(lbl(t)))} (${hm(m)})`).join(', ')}</dd>` : ''}
+        ${r.fresh.length ? `<dt>${esc(T('Découverts', 'Discovered'))}</dt><dd>${names(r.fresh.slice(0, 8))}${r.fresh.length > 8 ? '…' : ''}</dd>` : ''}
+        ${r.done.length ? `<dt>${esc(T('Finis', 'Finished'))}</dt><dd>${names(r.done)}</dd>` : ''}</dl></div>`;
+  return `<section class="panel glass sbox rc" data-notr>
+    <div class="rc-head"><h3>${esc(T('Rétrospective', 'Recap'))}</h3>
+      <div class="fseg glass" role="group">${[['m', T('Mois', 'Month')], ['y', T('Année', 'Year')]].map(([k, l]) => `<button data-act="rc-kind" data-v="${k}" aria-pressed="${(k === 'y') === year}">${esc(l)}</button>`).join('')}</div>
+      <div class="rc-nav"><button class="ibtn" data-act="rc-go" data-v="-1" aria-label="${esc(T('Avant', 'Earlier'))}">${I('<path d="M15 6l-6 6 6 6"/>')}</button><b>${esc(perName(p))}</b><button class="ibtn" data-act="rc-go" data-v="1" ${p >= last ? 'disabled' : ''} aria-label="${esc(T('Après', 'Later'))}">${icon.right}</button></div></div>
+    ${body}</section>`;
+}
+
 function renderStats() {
   theme('#7C9CFF');
   setBg('', true);
@@ -1102,6 +1145,7 @@ function renderStats() {
         <div><span class="k">${T('JOUÉS EN', 'PLAYED IN')} ${year}</span><span class="v">${thisYear.length}</span></div>
         <div><span class="k">SÉRIE</span><span class="v">${streak}<small>${T('j', 'd')}</small></span></div>
       </div></section>
+    <div class="stat-top">${recapBox()}${calendarBox()}</div>
     <div class="stat-grid">
       <section class="panel glass sbox"><h3>Top 12</h3>
         ${top.map((g) => `<button class="hbar" data-act="sel" data-id="${esc(g.id)}"><img src="${esc(th(g.cover, 120))}" alt=""><span class="hn">${esc(g.name)}</span>
@@ -1457,6 +1501,8 @@ document.addEventListener('click', async (e) => {
     case 'q-all': S.qAll = !S.qAll; renderHome(); return;
     case 'wk-auto': S.user.weekHours = null; saveUser(); renderHome(); return;
     case 'pick-time': S.pick.time = +v; S.pick.seen = new Set(); pickNext(); renderModal(); return;
+    case 'rc-kind': S.period = v === 'y' ? S.period.slice(0, 4) : S.period.length === 4 ? (S.period === String(new Date().getFullYear()) ? dayKey(new Date()).slice(0, 7) : `${S.period}-12`) : S.period; keepScroll($('#stats'), renderStats); return;
+    case 'rc-go': S.period = shift(S.period, +v); keepScroll($('#stats'), renderStats); return;
     case 'copy': {
       const all = ids(g); if (g.id === v) return;
       S.user.prefCopies = [...(S.user.prefCopies || []).filter((x) => !all.includes(x)), v];
@@ -1808,6 +1854,7 @@ function commands() {
     { t: T('Actualiser la bibliothèque', 'Refresh the library'), k: 'F5', run: () => refresh() },
     { t: T('À quoi je joue ?', 'What should I play?'), run: openPick },
     { t: T('Statistiques', 'Stats'), run: () => act('stats') },
+    { t: T('Rétrospective du mois', 'Recap of the month'), run: () => { S.period = ''; if (S.view !== 'stats') act('stats'); else renderStats(); } },
     { t: T('Panthéon (jeux à 100 %)', 'Hall of Fame (100% games)'), run: () => act('trophy') },
     { t: T('Jeux gratuits de la semaine', 'Free games this week'), run: () => act('menu', { menu: 'free' }) },
     { t: T('Amis Steam', 'Steam friends'), run: () => act('menu', { menu: 'friends' }) },
