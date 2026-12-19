@@ -139,6 +139,7 @@ main { position: relative; z-index: 2; }
 .title { margin: 0; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 64px; line-height: .95; letter-spacing: -.02em; text-shadow: 0 6px 30px rgba(0,0,0,.6); }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; }
 .tag { height: 30px; padding: 0 14px; border-radius: calc(15px * var(--rk)); font-size: 13px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.tag.on { border-color: var(--a); font-weight: 600; }
 .tag:hover { border-color: var(--a); }
 .btns { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
 .play { height: 60px; padding: 0 34px 0 28px; border-radius: calc(30px * var(--rk)); border: 0; background: var(--a); color: var(--on-a); font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; cursor: pointer; box-shadow: 0 12px 44px color-mix(in srgb, var(--a) 50%, transparent); transition: background-color .6s, box-shadow .6s, transform .15s; }

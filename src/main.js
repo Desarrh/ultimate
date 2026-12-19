@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LANG, LOCALE, T, X, dec, setLang, startI18n } from './i18n.js';
 import { choose, genres } from './pick.js';
+import { groupCopies } from './copies.js';
 import { STATUSES, matchStatus } from './plan.js';
 import { calendar } from './recap.js';
 import { resolve as resolveShared } from './shared.js';
@@ -18,7 +19,8 @@ import { SLIDER, cpuShort, recommend, sheetFor } from './tuning.js';
 const PS = LANG === 'en' ? '' : ' '; // space before % in French only
 
 const S = {
-  games: [], memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, days: {},
+  raw: [], games: [], // every copy known; the games shown, copies grouped (see regroup)
+  memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, days: {},
   acc: { steamKey: false, steamId: null, epic: null },
   user: { collections: [], favorites: [], hidden: [], closeToTray: true, autostart: false, notify: true, autoBackup: true, backupDir: null },
   friends: null, wishlist: null,
@@ -35,7 +37,7 @@ const savePrefs = () => { try { localStorage.setItem('prefs', JSON.stringify(P))
 let wpPath = null, wpTint = null; // custom wallpaper and its dominant colours [accent, deep]
 const loadWpTint = async () => { wpTint = wpPath ? await invoke('image_accent', { path: wpPath }).catch(() => null) : null; };
 /** Background tint of the library: the wallpaper's own colour when one is set, else the collection's. */
-const libDeep = () => { if (P.wp === 'file' && wpTint) return wpTint[1]; const g = P.wp === 'game' && S.games.find((x) => x.id === P.wpGame); return g?.deep || undefined; };
+const libDeep = () => { if (P.wp === 'file' && wpTint) return wpTint[1]; const g = P.wp === 'game' && byId(P.wpGame); return g?.deep || undefined; };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SRC = { steam: 'Steam', epic: 'Epic', gog: 'GOG', pc: 'PC' };
 const CAT = {
@@ -92,13 +94,40 @@ const icon = {
   crown: '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-1.8 11H4.8z"/></svg>',
 };
 
+// ---------- the same game on several stores: one entry (copies.js), its data found whatever the copy ----------
+let BY = new Map(); // id of any copy -> the game shown
+function regroup() {
+  const apart = new Set(S.user.splitCopies || []);
+  S.games = groupCopies(S.raw, { skip: (g) => apart.has(g.id) || !isGame(g), pref: S.user.prefCopies });
+  BY = new Map(S.raw.map((g) => [g.id, g]));
+  for (const g of S.games) for (const c of g.copies || [g]) BY.set(c.id, g);
+  if (S.sel) S.sel = BY.get(S.sel)?.id || S.sel;
+}
+const byId = (id) => BY.get(id);
+const ids = (g) => (g.copies ? g.copies.map((c) => c.id) : [g.id]);
+/** The copy that carries this data (memo, rating, status…): a change of default copy loses nothing. */
+const keyIn = (map, id) => (map && ids(byId(id) || { id }).find((x) => map[x] !== undefined)) || id;
+const memoOf = (id) => S.memos[keyIn(S.memos, id)];
+/** Games of the chosen store as it knows them, or everything with its copies grouped. */
+const shelf = () => (S.src === 'all' ? S.games : S.raw.filter((g) => g.source === S.src));
+const stores = (g) => (g.copies || [g]).map((c) => SRC[c.source]);
+/** Adds or removes a game from a list of ids, whichever copy is in it. */
+function toggleIn(list, g) {
+  const on = ids(g).some((x) => list.includes(x));
+  for (const x of ids(g)) { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); }
+  if (!on) list.push(g.id);
+  return !on;
+}
+
 // ---------- game statuses, and the views of the library that use them ----------
 const ST = { playing: [T('En cours', 'Playing'), '#8DB8FF'], done: [T('Fini', 'Finished'), '#6EE7A8'], paused: [T('En pause', 'On hold'), '#FFB020'], dropped: [T('Abandonné', 'Dropped'), '#B8B8C0'], endless: [T('Sans fin', 'Endless'), '#D9A6F5'] };
-const stat = (g) => { const v = S.user.status?.[g.id]?.s; return ST[v] ? v : undefined; };
+const stat = (g) => { const v = S.user.status?.[keyIn(S.user.status, g.id)]?.s; return ST[v] ? v : undefined; };
 const stChip = (g) => { const v = stat(g); return v ? `<span class="stb" data-notr style="color:${ST[v][1]}">${esc(ST[v][0])}</span>` : ''; };
 function setStatus(g, v) {
   const m = { ...(S.user.status || {}) };
-  if (!v || stat(g) === v) delete m[g.id]; else m[g.id] = { s: v, at: Math.floor(Date.now() / 1000) };
+  const same = stat(g) === v;
+  for (const x of ids(g)) delete m[x];
+  if (v && !same) m[g.id] = { s: v, at: Math.floor(Date.now() / 1000) };
   S.user.status = m; saveUser();
 }
 const inView = (g) => !S.st || (isGame(g) && matchStatus(S.st, stat(g), g));
@@ -106,7 +135,7 @@ const viewName = () => S.vn || (S.st === 'backlog' ? 'Backlog' : ST[S.st]?.[0] |
 /** What a saved view keeps: the filters and the sort, never the games themselves. */
 const VIEW = ['st', 'src', 'col', 'sort', 'dir', 'layout'];
 function viewBar() {
-  const pool = S.games.filter((g) => isGame(g) && (S.src === 'all' || g.source === S.src));
+  const pool = shelf().filter(isGame);
   const n = (k) => pool.filter((g) => matchStatus(k, stat(g), g)).length;
   const b = (act, v, label, count, on, color) => `<button class="vw" data-act="${act}" data-v="${esc(v)}" aria-pressed="${on}">${color ? `<span class="cdot" style="background:${color}"></span>` : ''}${esc(label)}${count === '' ? '' : `<span class="n">${count}</span>`}</button>`;
   return `<div class="views glass" role="group" aria-label="${esc(T('Vues', 'Views'))}" data-notr>
@@ -118,8 +147,8 @@ function viewBar() {
   </div>`;
 }
 
-const cur = () => S.games.find((g) => g.id === S.sel) || null;
-const rating = (id) => S.user.ratings?.[id] || null;
+const cur = () => byId(S.sel) || null;
+const rating = (id) => S.user.ratings?.[keyIn(S.user.ratings, id)] || null;
 const starTxt = (v) => (v ? `★ ${dec(v)}` : '');
 function starSvg(fill, i) {
   const d = 'M12 2.6l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.4l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z';
@@ -133,10 +162,12 @@ const isDemo = (g) => g.tags.includes('Démo');
 const isExtra = (g) => g.tags.includes('Extra');
 /** a real game: not an app, demo/playtest, DLC/soundtrack, nor hidden */
 const isGame = (g) => !isSoft(g) && !isDemo(g) && !isExtra(g) && !isHidden(g);
-const isHidden = (g) => S.user.hidden.includes(g.id);
-const isFav = (g) => S.user.favorites.includes(g.id);
-const visible = () => S.games.filter((g) => !isExtra(g) && (S.col === 'Masqués' ? isHidden(g) : !isHidden(g)) && (!isSoft(g) || S.showSoft || S.col === 'Logiciel') && (!isDemo(g) || S.col === 'Démo' || S.col === 'Masqués') && inView(g));
-const pct = (id) => { const s = S.achsum[id]; return s && s[1] ? Math.round((s[0] / s[1]) * 100) : null; };
+const isHidden = (g) => ids(g).some((x) => S.user.hidden.includes(x));
+const isFav = (g) => ids(g).some((x) => S.user.favorites.includes(x));
+const visible = () => shelf().filter((g) => !isExtra(g) && (S.col === 'Masqués' ? isHidden(g) : !isHidden(g)) && (!isSoft(g) || S.showSoft || S.col === 'Logiciel') && (!isDemo(g) || S.col === 'Démo' || S.col === 'Masqués') && inView(g));
+/** [unlocked, total]: the copy where the most is unlocked. */
+const sumOf = (id) => ids(byId(id) || { id }).map((x) => S.achsum[x]).filter(Boolean).sort((a, b) => b[0] - a[0])[0];
+const pct = (id) => { const s = sumOf(id); return s && s[1] ? Math.round((s[0] / s[1]) * 100) : null; };
 // ---------- fuzzy search (names prepared once per game object, i.e. per "library" event) ----------
 const FZ = new WeakMap();
 const fz = (g) => { let e = FZ.get(g); if (!e) { e = prep(g.name); FZ.set(g, e); } return e; };
@@ -147,7 +178,7 @@ function rel(Q, g) {
   const s = score(Q, fz(g));
   if (s || Q.n.length < 2) return s;
   if (g.tags.some((t) => nrm(lbl(t)).includes(Q.n))) return 150;
-  return S.memos[g.id] && nrm(S.memos[g.id]).includes(Q.n) ? 100 : 0;
+  return memoOf(g.id) && nrm(memoOf(g.id)).includes(Q.n) ? 100 : 0;
 }
 const ranked = (list, q) => {
   const Q = query(q), sc = new Map();
@@ -288,8 +319,7 @@ const bgSrc = (g, blur) => th(g?.hero || g?.cover, blur ? 960 : bgW());
 // ---------- shared pieces ----------
 
 function renderTop() {
-  const base = S.games.filter(isGame);
-  const counts = { all: base.length };
+  const counts = { all: S.games.filter(isGame).length }, base = S.raw.filter(isGame);
   for (const k of Object.keys(SRC)) counts[k] = base.filter((g) => g.source === k).length;
   const items = [['all', 'Tout']].concat(Object.entries(SRC).filter(([k]) => counts[k] > 0));
   $('#sources').innerHTML = items.map(([k, l]) =>
@@ -302,13 +332,13 @@ function renderTop() {
 }
 
 function cover(g) {
-  const memo = S.memos[g.id];
+  const memo = memoOf(g.id);
   const p = pct(g.id);
   return `<button class="cov${g.installed ? '' : ' notinst'}" data-act="sel" data-id="${esc(g.id)}" aria-label="${esc(g.name)}" style="--g:${g.accent || '#000'}">
     <span class="art" style="background:${g.deep || '#1A1A20'}">
       <span class="ph">${esc(g.name)}</span>
       ${g.cover ? `<img src="${esc(coverSrc(g))}" alt="" data-err="remove">` : ''}
-      <span class="badges">${g.update ? `<span class="srcb upd">${icon.upd}MAJ</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}${stChip(g)}</span>
+      <span class="badges">${g.update ? `<span class="srcb upd">${icon.upd}MAJ</span>` : ''}${g.copies || g.source !== 'steam' ? `<span class="srcb">${stores(g).join(' · ').toUpperCase()}</span>` : ''}${stChip(g)}</span>
       ${memo || isFav(g) ? `<span class="memob">${isFav(g) ? `<span style="color:#FFD45C">${icon.star(true)}</span>` : icon.pen}</span>` : ''}
       ${p !== null ? `<span class="pb"><span style="width:${p}%;background:${p === 100 ? '#6EE7A8' : g.accent || '#fff'}"></span></span>` : ''}
     </span>
@@ -321,14 +351,14 @@ function cover(g) {
 const VG = { list: [], cols: 1, rowH: 300, first: -1, last: -1 };
 
 function listRow(g) {
-  const a = S.achsum[g.id];
+  const a = sumOf(g.id);
   const p = a && a[1] ? Math.round((a[0] / a[1]) * 100) : null;
   const icons = (S.ach[g.id]?.list || []).filter((x) => x.unlocked).sort((x, y) => (y.unlockTime || 0) - (x.unlockTime || 0));
   const r = rating(g.id);
   return `<button class="lrow${g.installed ? '' : ' notinst'}" data-act="sel" data-id="${esc(g.id)}" style="--g:${g.accent || '#5B9DFF'}">
     <span class="limg" style="background:${g.deep || '#1A1A20'}">${g.hero || g.cover ? `<img src="${esc(th(g.hero || g.cover, 600))}" alt="" data-err="remove">` : ''}</span>
     <span class="linfo">
-      <span class="ltitle"><b class="nm">${esc(g.name)}</b>${p === 100 ? `<span class="lcrown" title="100%">${icon.crown}</span>` : ''}${r?.stars ? `<span class="rt">${starTxt(r.stars)}</span>` : ''}${g.source !== 'steam' ? `<span class="srcb">${SRC[g.source].toUpperCase()}</span>` : ''}${stChip(g)}</span>
+      <span class="ltitle"><b class="nm">${esc(g.name)}</b>${p === 100 ? `<span class="lcrown" title="100%">${icon.crown}</span>` : ''}${r?.stars ? `<span class="rt">${starTxt(r.stars)}</span>` : ''}${g.copies || g.source !== 'steam' ? `<span class="srcb">${stores(g).join(' · ').toUpperCase()}</span>` : ''}${stChip(g)}</span>
       <span class="lstats"><span><span class="k">TEMPS DE JEU</span> ${fmtH(g.playtimeMin)}</span><span><span class="k">DERNIÈRE SESSION</span> ${esc(ago(g.lastPlayed))}</span></span>
       ${a ? `<span class="lach"><span class="k">SUCCÈS</span><span class="ln">${a[0]}/${a[1]}</span></span>
         <span class="lbar"><span style="width:${p}%;background:${p === 100 ? '#F5C84C' : 'var(--g)'}"></span></span>` : '<span class="lach muted">—</span>'}
@@ -349,7 +379,7 @@ function pumpIcons() {
     invoke('achievements', { id }).then((l) => { S.ach[id] = l; }).catch(() => { S.ach[id] = { list: [] }; }).finally(() => {
       iconBusy--;
       const slot = document.querySelector(`.licons[data-ic="${CSS.escape(id)}"]`);
-      const g = S.games.find((x) => x.id === id);
+      const g = S.raw.find((x) => x.id === id);
       if (slot && g) slot.outerHTML = listRow(g).match(/<span class="licons"[\s\S]*?<\/span>\s*<\/button>/)[0].replace(/<\/button>$/, '');
       pumpIcons();
     });
@@ -428,13 +458,13 @@ function inCol(g, c) {
   if (c === 'Notés') return !!rating(g.id)?.stars;
   if (c === 'Installés') return g.installed;
   if (c === 'Mises à jour') return g.update;
-  if (c === 'Avec mémo') return !!S.memos[g.id];
-  if (isCustom(c)) return !!S.user.collections.find((x) => 'c:' + x.name === c)?.ids.includes(g.id);
+  if (c === 'Avec mémo') return !!memoOf(g.id);
+  if (isCustom(c)) { const l = S.user.collections.find((x) => 'c:' + x.name === c)?.ids || []; return ids(g).some((x) => l.includes(x)); }
   return g.tags.includes(c);
 }
 
 function collections() {
-  const pool = S.games.filter((g) => !isHidden(g) && !isExtra(g) && (S.src === 'all' || g.source === S.src));
+  const pool = shelf().filter((g) => !isHidden(g) && !isExtra(g));
   const base = pool.filter((g) => (!isSoft(g) || S.showSoft) && !isDemo(g));
   const counts = {};
   base.forEach((g) => g.tags.forEach((t) => (counts[t] = (counts[t] || 0) + 1)));
@@ -446,7 +476,7 @@ function collections() {
   list.push('Installés');
   if (pool.some((g) => g.update)) list.push('Mises à jour');
   if (pool.some(isSoft)) list.push('Logiciel');
-  if (pool.some((g) => S.memos[g.id])) list.push('Avec mémo');
+  if (pool.some((g) => memoOf(g.id))) list.push('Avec mémo');
   Object.entries(counts).filter(([t, n]) => n >= 2 && t !== 'Logiciel' && t !== 'Démo').sort((a, b) => b[1] - a[1]).slice(0, 14).forEach(([t]) => list.push(t));
   if (pool.some(isDemo)) list.push('Démo');
   if (S.user.hidden.length) list.push('Masqués');
@@ -460,7 +490,7 @@ function collections() {
 
 function filtered() {
   const q = S.q.trim();
-  const l = visible().filter((g) => (S.src === 'all' || g.source === S.src) && inCol(g, S.col));
+  const l = visible().filter((g) => inCol(g, S.col));
   if (q) return ranked(l, q); // best match first: Enter launches it
   const by = {
     recent: (a, b) => b.lastPlayed - a.lastPlayed || b.playtimeMin - a.playtimeMin || a.name.localeCompare(b.name, LOCALE),
@@ -470,7 +500,7 @@ function filtered() {
     rating: (a, b) => (rating(b.id)?.stars || 0) - (rating(a.id)?.stars || 0) || b.playtimeMin - a.playtimeMin,
     size: (a, b) => b.size - a.size,
   };
-  by.achn = (a, b) => (S.achsum[b.id]?.[0] || 0) - (S.achsum[a.id]?.[0] || 0) || b.playtimeMin - a.playtimeMin;
+  by.achn = (a, b) => (sumOf(b.id)?.[0] || 0) - (sumOf(a.id)?.[0] || 0) || b.playtimeMin - a.playtimeMin;
   l.sort(by[S.sort]);
   return S.dir === 'asc' ? l.reverse() : l;
 }
@@ -480,7 +510,7 @@ const SORTS = [['recent', 'Joués récemment'], ['hours', 'Temps de jeu'], ['ach
 const normN = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 /** Every free-to-keep offer, all stores, flagged when already in the library. */
 function freeItems() {
-  const owned = (store, name, appid) => S.games.some((g) => (appid && g.steamAppid === appid && g.source === 'steam') || (g.source === store && normN(g.name) === normN(name)));
+  const owned = (store, name, appid) => S.raw.some((g) => (appid && g.steamAppid === appid && g.source === 'steam') || (g.source === store && normN(g.name) === normN(name)));
   const epic = (S.free || []).map((x) => ({ store: 'Epic', name: x.title, img: x.image, url: x.url, until: x.until, upcoming: x.upcoming, owned: !x.upcoming && owned('epic', x.title) }));
   const steam = (S.steamFree || []).map((d) => ({ store: 'Steam', name: d.name, img: d.cover, url: `https://store.steampowered.com/app/${d.appid}`, until: '', upcoming: false, owned: owned('steam', d.name, d.appid) }));
   const gog = (S.gogFree || []).map((x) => ({ store: 'GOG', name: x.title, img: x.image, url: x.url, until: '', upcoming: false, owned: owned('gog', x.title) }));
@@ -544,7 +574,7 @@ function keepScroll(host, paint) {
 function renderHome() { S.homeDirty = false; keepScroll($('#home'), paintHome); }
 function homeBg(last) {
   if (SH?.bg) { setBg(SH.bg.image ? shImg() : '', false, !!SH.bg.image); return; }
-  const wpG = P.wp === 'game' && S.games.find((x) => x.id === P.wpGame);
+  const wpG = P.wp === 'game' && byId(P.wpGame);
   if (P.wp === 'file' && wpPath) setBg(loc(wpPath, P.wpBlur > 8 ? 1280 : bgW()), false, true);
   else if (wpG) setBg(th(wpG.hero || wpG.cover, P.wpBlur > 8 ? 1280 : bgW()), false, true);
   else setBg(bgSrc(last, true), true);
@@ -558,8 +588,8 @@ function homeTheme() {
 function paintHome() {
   const all = S.games.filter(isGame);
   const total = all.reduce((s, g) => s + g.playtimeMin, 0);
-  const bySrc = Object.keys(SRC).map((k) => [k, all.filter((g) => g.source === k).reduce((s, g) => s + g.playtimeMin, 0)]).filter(([, v]) => v > 0);
-  const sums = Object.entries(S.achsum).filter(([id]) => all.some((g) => g.id === id)).map(([, v]) => v);
+  const bySrc = Object.keys(SRC).map((k) => [k, S.raw.filter(isGame).filter((g) => g.source === k).reduce((s, g) => s + g.playtimeMin, 0)]).filter(([, v]) => v > 0);
+  const sums = all.map((g) => sumOf(g.id)).filter(Boolean);
   const un = sums.reduce((s, v) => s + v[0], 0), tot = sums.reduce((s, v) => s + v[1], 0);
   const perfect = sums.filter((v) => v[1] && v[0] === v[1]).length;
   const updates = all.filter((g) => g.update).length;
@@ -569,7 +599,7 @@ function paintHome() {
   homeBg(last);
   const cols = collections();
   const list = filtered();
-  const lastMemo = last && S.memos[last.id];
+  const lastMemo = last && memoOf(last.id);
 
   setSections($('#home'), `
     <section class="home-head">
@@ -673,13 +703,14 @@ function optsMenu(g) {
       <button class="mi" data-act="sub" data-v="cols">Collections<span class="r">${icon.right}</span></button>
       ${S.sub === 'cols' ? `<div class="menu solid submenu" role="menu">
         <span class="mh">COLLECTIONS</span>
-        ${inCols.map((c) => `<button class="mi" role="menuitemcheckbox" aria-checked="${c.ids.includes(g.id)}" data-act="togcol" data-v="${esc(c.name)}"><span class="cdot" style="background:${c.color}"></span>${esc(c.name)}${c.ids.includes(g.id) ? icon.check : ''}</button>`).join('') || '<span class="muted" style="padding:8px 12px">—</span>'}
+        ${inCols.map((c) => `<button class="mi" role="menuitemcheckbox" aria-checked="${ids(g).some((x) => c.ids.includes(x))}" data-act="togcol" data-v="${esc(c.name)}"><span class="cdot" style="background:${c.color}"></span>${esc(c.name)}${ids(g).some((x) => c.ids.includes(x)) ? icon.check : ''}</button>`).join('') || '<span class="muted" style="padding:8px 12px">—</span>'}
         <div class="sep"></div><button class="mi" data-act="newcol" data-v="${esc(g.id)}">+ Nouvelle</button>
       </div>` : ''}
     </div>
     <button class="mi" data-act="tab" data-v="memo">Mémo</button>
     <button class="mi" data-act="tab" data-v="review">Noter</button>
     ${g.source === 'pc' ? '<button class="mi" data-act="editgame">Modifier…</button>' : ''}
+    ${g.copies ? `<button class="mi" data-act="split">${esc(T('Séparer les copies', 'Separate the copies'))}</button>` : (S.user.splitCopies || []).includes(g.id) ? `<button class="mi" data-act="split">${esc(T('Regrouper les copies', 'Group the copies'))}</button>` : ''}
     ${canAdmin(g) ? `<button class="mi" role="menuitemcheckbox" aria-checked="${isAdmin(g)}" data-act="admin">${icon.shield}Lancer en admin${isAdmin(g) ? icon.check : ''}</button>` : ''}
     <div class="sep"></div>
     ${g.installed ? `<button class="mi" data-act="backup">Sauvegarder</button>` : ''}
@@ -880,7 +911,7 @@ function setTune(g, patch) {
 // The window can be closed at any time to free its memory (see window.rs): a text being written is kept.
 const draft = (g, kind) => { const d = ls.get('draft'); return d && d.id === g.id && d.kind === kind ? d.text : null; };
 function memoPanel(g) {
-  const memo = S.memos[g.id] || '', dr = draft(g, 'memo');
+  const memo = memoOf(g.id) || '', dr = draft(g, 'memo');
   return `<div class="memo-tab">
     <label for="memo-ta" class="sr">Mémo</label>
     <textarea id="memo-ta" rows="6" placeholder="Écris quelque chose…">${esc(dr ?? memo)}</textarea>
@@ -894,8 +925,8 @@ function paintGame() {
   if (!g) { goHome(); return; }
   theme(g.accent, g.deep);
   setBg(bgSrc(g, !g.hero), !g.hero);
-  const memo = S.memos[g.id];
-  const a = S.achsum[g.id];
+  const memo = memoOf(g.id);
+  const a = sumOf(g.id);
   const p = pct(g.id);
   const n = g.steamAppid && S.news[g.steamAppid]?.[0];
   const playing = (S.friends || []).filter((f) => f.game && f.appid && f.appid === g.steamAppid);
@@ -912,7 +943,7 @@ function paintGame() {
           <span class="kicker"><span class="dot"></span>${g.update ? 'MISE À JOUR DISPONIBLE' : !g.installed ? 'NON INSTALLÉ' : g.lastPlayed ? ago(g.lastPlayed).toUpperCase() : ''}</span>
           ${title}
           <div class="tags">
-            <span class="tag glass">${SRC[g.source]}</span>
+            ${g.copies ? g.copies.map((c) => `<button class="tag glass${c.id === g.id ? ' on' : ''}" data-act="copy" data-v="${esc(c.id)}" aria-pressed="${c.id === g.id}" title="${esc(`${c.id === g.id ? T('Copie lancée par Jouer', 'The copy Play starts') : T('Lancer plutôt cette copie', 'Start this copy instead')} · ${fmtH(c.playtimeMin)}${c.installed ? '' : ` · ${T('non installée', 'not installed')}`}`)}">${c.id === g.id ? icon.tick : ''}${SRC[c.source]}</button>`).join('') : `<span class="tag glass">${SRC[g.source]}</span>`}
             ${g.tags.slice(0, 5).map((t) => `<button class="tag glass" data-act="gocol" data-v="${esc(t)}" style="color:${catColor(t)}">${esc(lbl(t))}</button>`).join('')}
           </div>
           <div class="btns">
@@ -962,7 +993,7 @@ function paintGame() {
 
 // ---------- HALL OF FAME (100 %) ----------
 
-const perfectGames = () => S.games.filter((g) => { const a = S.achsum[g.id]; return a && a[1] && a[0] === a[1] && !isExtra(g); });
+const perfectGames = () => S.games.filter((g) => { const a = sumOf(g.id); return a && a[1] && a[0] === a[1] && !isExtra(g); });
 async function loadTrophyDates() {
   for (const g of perfectGames()) {
     if (S.trophyDates[g.id] !== undefined) continue;
@@ -976,8 +1007,8 @@ async function loadTrophyDates() {
 function renderTrophy() {
   theme('#F5C84C', '#140F04');
   setBg('', true);
-  const list = perfectGames().sort((a, b) => (S.trophyDates[b.id] || 0) - (S.trophyDates[a.id] || 0) || S.achsum[b.id][1] - S.achsum[a.id][1]);
-  const ach = list.reduce((n, g) => n + S.achsum[g.id][1], 0);
+  const list = perfectGames().sort((a, b) => (S.trophyDates[b.id] || 0) - (S.trophyDates[a.id] || 0) || sumOf(b.id)[1] - sumOf(a.id)[1]);
+  const ach = list.reduce((n, g) => n + sumOf(g.id)[1], 0);
   const hours = list.reduce((n, g) => n + g.playtimeMin, 0);
   $('#trophy').innerHTML = `
     <section class="hof-head">
@@ -990,7 +1021,7 @@ function renderTrophy() {
         <span class="hof-art">${g.cover ? `<img src="${esc(coverSrc(g))}" alt="" loading="lazy">` : `<span class="ph">${esc(g.name)}</span>`}
           <span class="hof-badge">${icon.crown} 100%</span>${i < 3 ? `<span class="hof-rank">#${i + 1}</span>` : ''}</span>
         <span class="hof-meta"><b class="nm">${esc(g.name)}</b>
-          <span>${S.achsum[g.id][1]} ${T('succès', S.achsum[g.id][1] > 1 ? 'achievements' : 'achievement')} · ${fmtH(g.playtimeMin)}</span>
+          <span>${sumOf(g.id)[1]} ${T('succès', sumOf(g.id)[1] > 1 ? 'achievements' : 'achievement')} · ${fmtH(g.playtimeMin)}</span>
           <span class="hof-date">${S.trophyDates[g.id] ? day(S.trophyDates[g.id]) : ''}</span></span>
       </button>`).join('') || `<div class="empty">${T('Aucun jeu à 100 % pour l’instant.', 'No 100% games yet.')}</div>`}
     </section>`;
@@ -999,7 +1030,7 @@ function renderTrophy() {
 // ---------- STATS ----------
 
 function ratingsBox() {
-  const rs = Object.entries(S.user.ratings || {}).filter(([id, r]) => r.stars && S.games.some((g) => g.id === id));
+  const rs = Object.entries(S.user.ratings || {}).filter(([id, r]) => r.stars && byId(id));
   if (!rs.length) return '<section class="panel glass sbox"><h3>Mes notes</h3><span class="muted">—</span></section>';
   const buckets = Array.from({ length: 10 }, (_, i) => rs.filter(([, r]) => Math.round(r.stars * 2) === i + 1).length);
   const mx = Math.max(...buckets, 1);
@@ -1024,7 +1055,7 @@ function renderStats() {
   played.forEach((g) => { const t = g.tags.find((x) => !['Solo', 'Multijoueur', 'Coop', 'Action', 'Aventure'].includes(x)) || g.tags[0] || 'Autre'; byCat[t] = (byCat[t] || 0) + g.playtimeMin; });
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const catMax = cats[0]?.[1] || 1;
-  const bySrc = Object.keys(SRC).map((k) => [k, played.filter((g) => g.source === k).reduce((s, g) => s + g.playtimeMin, 0)]).filter(([, v]) => v);
+  const bySrc = Object.keys(SRC).map((k) => [k, S.raw.filter(isGame).filter((g) => g.source === k).reduce((s, g) => s + g.playtimeMin, 0)]).filter(([, v]) => v);
   const year = new Date().getFullYear();
   const thisYear = all.filter((g) => g.lastPlayed && new Date(g.lastPlayed * 1000).getFullYear() === year);
   const daily = calendar(S.days).filter(Boolean).map((d) => [d.key, d.min]);
@@ -1249,6 +1280,7 @@ function render() {
   renderFree(); renderFriends(); renderModal();
 }
 function select(id) {
+  id = byId(id)?.id || id;
   if (S.view === 'home') S.homeY = window.scrollY;
   S.sel = id; S.view = 'game'; S.openNews = 0; S.menu = null; S.sub = null; S.achF = 'all'; S.tab = 'ach'; S.achShow = 9;
   render();
@@ -1293,8 +1325,9 @@ async function saveMemo() {
   const g = cur(); const ta = $('#memo-ta'); if (!g || !ta) return;
   const text = ta.value.trim();
   ls.set('draft', null);
-  await invoke('set_memo', { id: g.id, text });
-  if (text) S.memos[g.id] = text; else delete S.memos[g.id];
+  const id = keyIn(S.memos, g.id);
+  await invoke('set_memo', { id, text });
+  if (text) S.memos[id] = text; else delete S.memos[id];
   S.homeDirty = true;
   toast(text ? 'Enregistré' : 'Effacé');
   renderGame();
@@ -1342,7 +1375,7 @@ document.addEventListener('click', async (e) => {
   if (['gocol', 'kpi'].includes(el.dataset.act)) S.st = '';
   switch (el.dataset.act) {
     case 'sel': S.menu = null; select(el.dataset.id); return;
-    case 'play-id': e.stopPropagation(); launch(S.games.find((x) => x.id === el.dataset.id), el); return;
+    case 'play-id': e.stopPropagation(); launch(byId(el.dataset.id), el); return;
     case 'play': launch(g, el); return;
     case 'home': goHome(); return;
     case 'stats': S.menu = null; S.view = S.view === 'stats' ? 'home' : 'stats';
@@ -1371,19 +1404,28 @@ document.addEventListener('click', async (e) => {
     case 'quick': { const ta = $('#memo-ta'); ta.value = (ta.value.trimEnd() ? ta.value.trimEnd() + '\n' : '') + v + ' : '; ta.focus(); $('#memo-state').textContent = 'Non enregistré'; return; }
     case 'save-memo': saveMemo(); return;
     case 'fav': {
-      const f = S.user.favorites; const i = f.indexOf(g.id);
-      if (i >= 0) f.splice(i, 1); else f.push(g.id);
-      saveUser(); toast(i >= 0 ? 'Retiré des favoris' : 'Ajouté aux favoris'); renderGame(); return;
+      const on = toggleIn(S.user.favorites, g);
+      saveUser(); toast(on ? 'Ajouté aux favoris' : 'Retiré des favoris'); renderGame(); return;
     }
     case 'hide': {
-      const h = S.user.hidden; const i = h.indexOf(g.id);
-      if (i >= 0) h.splice(i, 1); else h.push(g.id);
-      saveUser(); S.menu = null; toast(i >= 0 ? 'Affiché' : 'Masqué'); renderGame(); return;
+      const h = S.user.hidden, off = isHidden(g), all = ids(g);
+      S.user.hidden = off ? h.filter((x) => !all.includes(x)) : [...h, ...all]; // every copy
+      saveUser(); regroup(); S.menu = null; toast(off ? 'Affiché' : 'Masqué'); renderGame(); return;
     }
     case 'togcol': {
       const c = S.user.collections.find((x) => x.name === v); if (!c) return;
-      const i = c.ids.indexOf(g.id); if (i >= 0) c.ids.splice(i, 1); else c.ids.push(g.id);
+      toggleIn(c.ids, g);
       saveUser(); optsSlot(); return;
+    }
+    case 'copy': {
+      const all = ids(g); if (g.id === v) return;
+      S.user.prefCopies = [...(S.user.prefCopies || []).filter((x) => !all.includes(x)), v];
+      saveUser(); S.sel = v; regroup(); loadGame(cur()); renderGame(); toast(T(`Jouer lancera la copie ${SRC[cur().source]}`, `Play will start the ${SRC[cur().source]} copy`)); return;
+    }
+    case 'split': {
+      const l = S.user.splitCopies || [], k = `${g.steamAppid}`;
+      S.user.splitCopies = g.copies ? [...l, ...ids(g)] : l.filter((x) => String(S.raw.find((y) => y.id === x)?.steamAppid) !== k);
+      saveUser(); S.menu = null; regroup(); renderGame(); return;
     }
     case 'status': setStatus(g, v); S.menu = null; toast(v && stat(g) ? `${g.name} · ${ST[v][0]}` : T('Statut retiré', 'Status cleared')); renderGame(); return;
     case 'st': S.st = S.st === v && !S.vn ? '' : v; S.vn = ''; renderHome(); return;
@@ -1451,18 +1493,18 @@ document.addEventListener('click', async (e) => {
       const val = +v - (e.clientX - r.left < r.width / 2 ? 0.5 : 0);
       const cur0 = rating(g.id) || {};
       const stars = cur0.stars === val ? 0 : val;
-      S.user.ratings = { ...(S.user.ratings || {}), [g.id]: { ...cur0, stars, date: Math.floor(Date.now() / 1000) } };
+      S.user.ratings = { ...(S.user.ratings || {}), [keyIn(S.user.ratings, g.id)]: { ...cur0, stars, date: Math.floor(Date.now() / 1000) } };
       saveUser(); renderGame(); return;
     }
     case 'heart': {
       const cur0 = rating(g.id) || {};
-      S.user.ratings = { ...(S.user.ratings || {}), [g.id]: { ...cur0, heart: !cur0.heart, date: cur0.date || Math.floor(Date.now() / 1000) } };
+      S.user.ratings = { ...(S.user.ratings || {}), [keyIn(S.user.ratings, g.id)]: { ...cur0, heart: !cur0.heart, date: cur0.date || Math.floor(Date.now() / 1000) } };
       saveUser(); renderGame(); return;
     }
     case 'save-review': {
       const cur0 = rating(g.id) || {};
       ls.set('draft', null);
-      S.user.ratings = { ...(S.user.ratings || {}), [g.id]: { ...cur0, review: $('#review-ta').value.trim(), date: Math.floor(Date.now() / 1000) } };
+      S.user.ratings = { ...(S.user.ratings || {}), [keyIn(S.user.ratings, g.id)]: { ...cur0, review: $('#review-ta').value.trim(), date: Math.floor(Date.now() / 1000) } };
       saveUser(); toast('Enregistré'); renderGame(); return;
     }
     case 'addgame': {
@@ -1484,7 +1526,7 @@ document.addEventListener('click', async (e) => {
     case 'pick-reset': S.user.pickSkip = []; saveUser(); pickNext(); renderModal(); return;
     case 'pick-play': { const pg = S.pick?.game; S.modal = null; renderModal(); launch(pg, el); return; }
     case 'pick-page': { const id = S.pick?.game?.id; S.modal = null; renderModal(); if (id) select(id); return; }
-    case 'removegame': await invoke('remove_custom', { id: g.id }); S.games = S.games.filter((x) => x.id !== g.id); toast('Jeu retiré'); goHome(); return;
+    case 'removegame': await invoke('remove_custom', { id: g.id }); S.raw = S.raw.filter((x) => x.id !== g.id); regroup(); toast('Jeu retiré'); goHome(); return;
     case 'eg-search': {
       const q = $('#eg-q').value.trim(); S.edit.name = $('#eg-name').value; S.edit.q = q;
       S.edit.hits = await invoke('steam_search', { q }).catch(() => []); renderModal(); return;
@@ -1498,7 +1540,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'eg-remove':
       await invoke('remove_custom', { id: S.edit.id }); S.modal = null; renderModal();
-      S.games = S.games.filter((x) => x.id !== S.edit.id); toast('Jeu retiré'); goHome(); return;
+      S.raw = S.raw.filter((x) => x.id !== S.edit.id); regroup(); toast('Jeu retiré'); goHome(); return;
     case 'lang': S.user.lang = v; await invoke('set_user', { u: S.user }).catch(() => {}); setLang(v); return;
     case 'acc-mode': P.accentMode = v; savePrefs(); renderModal(); render(); return;
     case 'acc-col': P.accentFixed = v; savePrefs(); renderModal(); render(); return;
@@ -1580,7 +1622,7 @@ document.addEventListener('pointerover', (e) => {
   const b = e.target.closest?.('[data-act="play"], [data-act="play-id"]');
   if (!b) return;
   devFetch();
-  memFetch(b.dataset.id ? S.games.find((x) => x.id === b.dataset.id) : cur());
+  memFetch(b.dataset.id ? byId(b.dataset.id) : cur());
 });
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
@@ -1633,7 +1675,7 @@ document.addEventListener('change', async (e) => {
 // ---------- "What should I play?" ----------
 
 const pickSeen = () => { try { return new Set(JSON.parse(localStorage.getItem('pickSeen') || '[]')); } catch { return new Set(); } };
-const pickOpts = () => ({ isGame, skip: S.user.pickSkip || [], uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
+const pickOpts = () => ({ isGame, skip: (S.user.pickSkip || []).map((id) => byId(id)?.id || id), uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
 function pickNext() {
   const r = choose(S.games, pickOpts(), pickSeen());
   S.pick = { ...r, tag: S.pick?.tag || '' };
@@ -1677,7 +1719,7 @@ function pickHtml() {
         <h2 class="nm">${esc(g.name)}</h2>
         <div class="tags"><span class="tag glass">${SRC[g.source]}</span>${g.installed ? '' : `<span class="tag glass">${esc(T('Non installé', 'Not installed'))}</span>`}${g.tags.slice(0, 3).map((t) => `<span class="tag glass" style="color:${catColor(t)}">${esc(lbl(t))}</span>`).join('')}</div>
         <span class="pick-why" data-notr>${esc(why)}</span>
-        ${S.memos[g.id] ? `<span class="muted memo" data-notr>✎ ${esc(S.memos[g.id])}</span>` : ''}
+        ${memoOf(g.id) ? `<span class="muted memo" data-notr>✎ ${esc(memoOf(g.id))}</span>` : ''}
         <div class="pick-btns" data-notr>
           <button class="btn2 pri" data-act="pick-play">${esc(g.installed ? T('Jouer', 'Play') : T('Installer', 'Install'))}</button>
           <button class="btn2" data-act="pick-next">${esc(T('Un autre', 'Another one'))}</button>
@@ -1875,7 +1917,7 @@ async function cached(cmd, set) {
 // once per second, so hover effects under the cursor are not restarted again and again.
 let pending = null, lastPaint = 0;
 function onLibrary(list) {
-  S.games = list;
+  S.raw = list; regroup();
   if (pending) return;
   const wait = Math.max(0, 1000 - (performance.now() - lastPaint));
   pending = setTimeout(() => {
@@ -1887,7 +1929,7 @@ function onLibrary(list) {
 
 (async () => {
   const [lib, memos, achsum, user, boot] = await Promise.all([invoke('get_cached'), invoke('get_memos'), invoke('get_achsum'), invoke('get_user'), invoke('boot_info')]);
-  S.memos = memos; S.achsum = achsum; S.games = lib; S.user = { ...S.user, ...user };
+  S.memos = memos; S.achsum = achsum; S.user = { ...S.user, ...user }; S.raw = lib; regroup();
   if (S.user.lang !== LANG) { S.user.lang = LANG; saveUser(); }
   startI18n();
   await checkShared(true);
@@ -1911,7 +1953,7 @@ function onLibrary(list) {
   sysDark.addEventListener('change', () => { if (SH) render(); });
   const onCli = (c) => {
     if (c.pick) { openPick(); return; }
-    const g = c.play && S.games.find((x) => x.id === c.play); // only games of the library, never a path or a command
+    const g = c.play && S.raw.find((x) => x.id === c.play); // only games of the library, never a path or a command
     if (g) launch(g, null, true); else toast(T('Jeu introuvable', 'Game not found'));
   };
   await listen('cli', (e) => onCli(e.payload));
@@ -1920,7 +1962,7 @@ function onLibrary(list) {
   await listen('tell', (e) => toast(e.payload.msg, 8000));
   await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });
   loadVigie();
-  await listen('achsum', (e) => { S.achsum = e.payload; if (S.view === 'home') onLibrary(S.games); else S.homeDirty = true; });
+  await listen('achsum', (e) => { S.achsum = e.payload; if (S.view === 'home') onLibrary(S.raw); else S.homeDirty = true; });
   await loadAccounts();
   if (boot.scan) refresh(); else loadActivity();
   loadSocial();
