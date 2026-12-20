@@ -35,7 +35,7 @@ console.log(`bac à sable : ${sandbox}`);
 {
   const { execSync } = await import('node:child_process');
   const ps = "@(Get-Process Game -EA 0 | Where-Object { $_.Path -like '*fakegame*' } | Stop-Process -Force -PassThru).Count";
-  const left = execSync(`powershell -NoProfile -Command "${ps}"`).toString().trim();
+  const left = execSync(`powershell -NoProfile -Command "${ps}"`, { windowsHide: true }).toString().trim();
   if (left !== '0') { console.log('faux jeu précédent fermé, attente de la fin de sa session…'); await new Promise((r) => setTimeout(r, 20000)); }
 }
 const CALLS = process.argv[3];
@@ -121,7 +121,7 @@ await check('palette : jeu → garde-fou 2 s → lancement → mode jeu', async 
 await check('fin du jeu → --apres-jeu', async () => {
   await sleep(6000); // the session is seen (5 s probe)
   const { execSync } = await import('node:child_process');
-  execSync('powershell -NoProfile -Command "Get-Process Game | Where-Object { $_.Path -like \'*fakegame*\' } | Stop-Process -Force"');
+  execSync('powershell -NoProfile -Command "Get-Process Game | Where-Object { $_.Path -like \'*fakegame*\' } | Stop-Process -Force"', { windowsHide: true });
   const t0 = Date.now();
   while (!/--apres-jeu/.test(calls()) && Date.now() - t0 < 25000) await sleep(500);
   assert(/--apres-jeu/.test(calls()), calls());
@@ -144,7 +144,7 @@ await check('garde-fou : « Tout couper »', async () => {
   assert(/--couper-dev --seulement 1:111,wsl/.test(c) && /--avant-jeu/.test(c), c);
   await sleep(6000);
   const { execSync } = await import('node:child_process');
-  execSync('powershell -NoProfile -Command "Get-Process Game | Where-Object { $_.Path -like \'*fakegame*\' } | Stop-Process -Force"');
+  execSync('powershell -NoProfile -Command "Get-Process Game | Where-Object { $_.Path -like \'*fakegame*\' } | Stop-Process -Force"', { windowsHide: true });
   const t1 = Date.now(); // leave no session behind: wait for its --apres-jeu
   while (!/--apres-jeu/.test(calls()) && Date.now() - t1 < 25000) await sleep(500);
   return 'couper-dev puis jeu lancé, session refermée';

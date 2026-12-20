@@ -14,7 +14,7 @@ const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
 const v = conf.version;
 const keyPath = path.join(os.homedir(), '.tauri', 'ultimate.key');
 const env = { ...process.env, TAURI_SIGNING_PRIVATE_KEY: fs.readFileSync(keyPath, 'utf8'), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '' };
-execSync('npx tauri build', { stdio: 'inherit', env });
+execSync('npx tauri build', { stdio: 'inherit', env, windowsHide: true });
 
 const dir = 'src-tauri/target/release/bundle/nsis';
 const setup = fs.readdirSync(dir).find((f) => f.endsWith(`_${v}_x64-setup.exe`));
