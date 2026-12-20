@@ -1,6 +1,6 @@
 # Ultimate — stack technique
 
-> Vérifié dans le code le 2026-11-20 (v0.3.3, après la revue EGM). Dépôt : `github.com/Desarrh/ultimate`, licence GPL-3.0-or-later. Règles communes : [DIRECTION.md](../DIRECTION.md).
+> Vérifié dans le code le 2026-12-20 (v0.8.0). Dépôt : `github.com/Desarrh/ultimate`, licence GPL-3.0-or-later. Règles communes : [DIRECTION.md](../DIRECTION.md).
 
 ## 1. But et direction
 
@@ -138,6 +138,7 @@ Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` 
 
 ## 5. Conventions
 
+- **Textes** : au plus court, jamais de phrase d'explication affichée en permanence ; le détail va dans l'infobulle.
 - **Raccourcis** : `Ctrl+K` palette de commandes, `F1` la même palette (liste de toutes les commandes et de leurs raccourcis), `Ctrl+F` recherche, `F5` actualiser, `Ctrl+,` paramètres, `Échap` retour, `Ctrl+Entrée` enregistre un mémo. Manette : croix ou stick (répétition 160 ms), A = clic, B = retour, Y = palette de commandes, Start = mode TV.
 - **Données** : `%APPDATA%\dev.local.launcher\` (identifiant Tauri) : `library.json`, `user.json`, `memos.json`, `tracked.json`, `achsum.json`, `history.json`, `activity.json`, `sessions.json`, `custom.json`, `hltb.json`, `hw.json`, `ludusavi-manifest.yaml`, `wallpaper-<date>.jpg`, `img-cache\`. Écriture atomique (fichier temporaire écrit sur disque, puis renommé). Un fichier illisible est mis de côté (`<nom>.illisible-<date>`) au lieu d'être écrasé.
 - **`user.json`** (clés en camelCase) : `collections`, `favorites`, `hidden`, `ratings` (notes et critiques), `closeToTray`, `autostart`, `notify`, `autoBackup`, `backupDir`, `updateUrl`, `lang` (défaut `en`), `gameMode` et `devGuard` (vrai par défaut), `vigiePath`, `adminGames` (lancement en admin choisi par jeu), `adminFp` (empreintes des jeux GOG élevés), `tuning` (curseur et cible par jeu), `closeInGame`, `status` (`{s, at}` par jeu), `views`, `prefCopies` et `splitCopies`, `queue`, `weekHours`, `seenFree` et `seenDeals` (notifications déjà faites).
@@ -172,6 +173,7 @@ Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` 
   - **Appliquer** n'écrit que les clés connues, avec des valeurs que le jeu accepte. Le reste s'affiche « à régler dans le jeu ».
   - Au premier Appliquer, une copie exacte du fichier est faite à côté : `UserSettings.json.avant-ultimate.bak`, jamais écrasée. **Remettre ma config d'avant Ultimate** la recopie.
   - Les deux sont refusés tant que `Cyberpunk2077.exe` tourne (le jeu réécrit le fichier en quittant). Avant d'écrire, Ultimate vérifie qu'il sait reproduire le fichier à l'octet près ; sinon (nouvelle version du jeu, autre format), il n'écrit rien.
+- Menu du tray : les 5 jeux installés joués en dernier (clic : lancer), Ouvrir, Quitter.
 - Tray, démarrage avec Windows, mode TV et manette, mise à jour en un clic, français et anglais.
 
 ## 7. Intégrations

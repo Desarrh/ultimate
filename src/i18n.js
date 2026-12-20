@@ -47,10 +47,10 @@ const EN = {
   Statistiques: 'Stats', TOTAL: 'TOTAL', '2 DERNIÈRES SEMAINES': 'LAST 2 WEEKS', SÉRIE: 'STREAK', 'Top 12': 'Top 12', '30 derniers jours': 'Last 30 days',
   'Ces 2 semaines': 'Last 2 weeks', 'Par genre': 'By genre', 'Par plateforme': 'By platform', 'Mes notes': 'My ratings', 'Dès demain.': 'From tomorrow.',
   // settings
-  Général: 'General', Langue: 'Language', 'Garder en fond à la fermeture': 'Keep running when closed', 'Lancer avec Windows': 'Start with Windows', 'Fermer la fenêtre pendant une partie (libère la mémoire)': 'Close the window while a game runs (frees memory)',
+  Général: 'General', Langue: 'Language', 'Garder en fond à la fermeture': 'Keep running when closed', 'Lancer avec Windows': 'Start with Windows', 
   Notifications: 'Notifications', 'Mode manette': 'Controller mode', Vérifier: 'Check', Apparence: 'Appearance', Accent: 'Accent', Auto: 'Auto',
   Fixe: 'Fixed', Jaquettes: 'Covers', Fond: 'Background', Image: 'Image', Jeu: 'Game', 'Choisir…': 'Choose…', Retirer: 'Remove', Flou: 'Blur',
-  'Suivre le thème partagé': 'Follow the shared theme',
+  
   Sombre: 'Dim', 'Flou des panneaux': 'Panel blur', Animations: 'Animations', Sauvegardes: 'Save backups', 'Après chaque session': 'After each session',
   Ouvrir: 'Open', 'Retirer la clé': 'Remove key', 'Clé API': 'API key', 'Obtenir une clé ↗': 'Get a key ↗', '· domaine : localhost · profil public': '· domain: localhost · public profile',
   Déconnecter: 'Disconnect', 'Connexion ↗': 'Sign in ↗', OK: 'OK', Fermer: 'Close', 'Ultimate est à jour.': 'Ultimate is up to date.',
@@ -58,6 +58,11 @@ const EN = {
   'Nouvelle collection': 'New collection', Nom: 'Name', Créer: 'Create', Annuler: 'Cancel', 'Donne un nom à la collection.': 'Name the collection.',
   'Cette collection existe déjà.': 'This collection already exists.', 'Modifier le jeu': 'Edit game', 'Jeu Steam associé': 'Linked Steam game',
   Chercher: 'Search', Aucun: 'None', 'Aucun résultat.': 'No results.',
+  // short labels
+  'Fermer pendant une partie': 'Close while playing', 'Garder en fond': 'Keep in background', 'Thème partagé': 'Shared theme', 'Mode jeu': 'Game mode',
+  'Alerte serveurs de dev': 'Dev server alert', Introuvable: 'Not found', Automatiques: 'Automatic', Supprimer: 'Delete', 'Aucun jeu': 'No games', Récents: 'Recent',
+  Complétion: 'Completion', Taille: 'Size', 'MISE À JOUR': 'UPDATE', 'Tout →': 'All →', 'Lire ↗': 'Read ↗', Aucune: 'None', 'Steam seulement': 'Steam only',
+  '2 SEMAINES': '2 WEEKS', 'Clé Steam requise': 'Steam key required', 'Connecte Epic': 'Connect Epic', 'Profil Steam privé': 'Private Steam profile', 'Fiche Steam': 'Steam page',
   // toasts & backend messages
   Ajouté: 'Added', Créée: 'Created', 'Sauvegarde…': 'Backing up…', 'Installation…': 'Installing…', Affiché: 'Shown', Masqué: 'Hidden',
   'Ajouté aux favoris': 'Added to favorites', 'Retiré des favoris': 'Removed from favorites', 'Steam relié': 'Steam connected', 'Manette détectée': 'Controller detected',

@@ -260,6 +260,7 @@ fn started(app: &AppHandle, id: &str) {
     };
     crate::save(&st.dir.join("library.json"), &l);
     let _ = app.emit("library", &l);
+    crate::refresh_tray(app);
     crate::window::game_started(app);
 }
 
@@ -277,8 +278,8 @@ fn not_started(app: &AppHandle, id: &str, direct: bool) {
     let msg = match (direct, fr) {
         (true, true) => format!("{name} ne s'est pas lancé"),
         (true, false) => format!("{name} did not start"),
-        (false, true) => format!("{name} n'a pas encore démarré : regarde la fenêtre de {store}"),
-        (false, false) => format!("{name} has not started yet: check the {store} window"),
+        (false, true) => format!("{name} n'a pas démarré : vois {store}"),
+        (false, false) => format!("{name} has not started: check {store}"),
     };
     crate::tell(app, "notstarted", &msg);
 }

@@ -142,8 +142,8 @@ function viewBar() {
     ${b('st', 'backlog', 'Backlog', n('backlog'), !S.vn && S.st === 'backlog')}
     ${STATUSES.map((k) => [k, n(k)]).filter(([k, c]) => c || k === 'playing' || S.st === k).map(([k, c]) => b('st', k, ST[k][0], c, !S.vn && S.st === k, ST[k][1])).join('')}
     ${(S.user.views || []).map((v) => b('view', v.name, v.name, '', S.vn === v.name)).join('')}
-    ${S.vn ? `<button class="vw act" data-act="view-del">${esc(T('Supprimer la vue', 'Delete view'))}</button>`
-      : `<button class="vw act" data-act="view-new" title="${esc(T('Garder ces filtres et ce tri', 'Keep these filters and this sort'))}">+ ${esc(T('Enregistrer la vue', 'Save view'))}</button>`}
+    ${S.vn ? `<button class="vw act" data-act="view-del">${esc(T('Supprimer', 'Delete'))}</button>`
+      : `<button class="vw act" data-act="view-new" title="${esc(T('Garder ces filtres et ce tri', 'Keep these filters and this sort'))}">+ ${esc(T('Vue', 'View'))}</button>`}
   </div>`;
 }
 
@@ -162,16 +162,16 @@ function queueBox() {
   const wh = weekHours(), rows = schedule(q, { hltb: durations(), status: stat, perDay: wh * 60 / 7 });
   const far = (d) => d - Date.now() > 300 * 86400000;
   const shown = S.qAll ? rows : rows.slice(0, 5);
-  const when = (x) => (x.end ? `${T('fini vers le', 'done around')} ${x.end.toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', ...(far(x.end) ? { year: 'numeric' } : {}) })}` : '');
+  const when = (x) => (x.end ? `${T('vers le', 'around')} ${x.end.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', ...(far(x.end) ? { year: 'numeric' } : {}) })}` : '');
   return `<section class="nextq glass" data-notr>
     <div class="nq-head"><h2>${esc(T('À jouer ensuite', 'Play next'))}</h2>
-      <label class="nq-pace">${esc(T('Heures par semaine', 'Hours a week'))}<input id="wk-h" type="number" min="0" max="100" step="0.5" value="${wh}"></label>
-      <span class="muted">${esc(S.user.weekHours == null ? T('mesuré sur 4 semaines', 'measured over 4 weeks') : '')}${S.user.weekHours != null ? `<button class="alink" data-act="wk-auto" style="min-height:0">${esc(T('Reprendre la mesure', 'Use the measured pace'))}</button>` : ''}</span></div>
+      <label class="nq-pace">${esc(T('h / semaine', 'h / week'))}<input id="wk-h" type="number" min="0" max="100" step="0.5" value="${wh}"></label>
+      <span class="muted">${esc(S.user.weekHours == null ? T('mesuré', 'measured') : '')}${S.user.weekHours != null ? `<button class="alink" data-act="wk-auto" style="min-height:0">${esc(T('Auto', 'Auto'))}</button>` : ''}</span></div>
     <ol>${shown.map((x, i) => `<li><span class="nq-n">${i + 1}</span>
       <button class="nq-g" data-act="sel" data-id="${esc(x.g.id)}">${x.g.cover ? `<img src="${esc(th(x.g.cover, 80))}" alt="" data-err="remove">` : ''}<b>${esc(x.g.name)}</b></button>
-      <span class="nq-l">${x.left !== null ? `${esc(T('reste', ''))} ~${esc(roughH(x.left))}${T('', ' left')}` : stat(x.g) === 'endless' ? esc(T('sans fin', 'endless')) : esc(T('durée inconnue', 'unknown length'))}</span><span class="nq-d">${esc(when(x))}</span>
+      <span class="nq-l">${x.left !== null ? `${esc(T('reste', ''))} ~${esc(roughH(x.left))}${T('', ' left')}` : stat(x.g) === 'endless' ? esc(T('sans fin', 'endless')) : esc('?')}</span><span class="nq-d">${esc(when(x))}</span>
       <span class="nq-b"><button class="ibtn" data-act="q-up" data-v="${i}" ${i ? '' : 'disabled'} aria-label="${esc(T('Monter', 'Move up'))}">${I('<path d="M6 15l6-6 6 6"/>', 16)}</button><button class="ibtn" data-act="q-down" data-v="${i}" ${i < q.length - 1 ? '' : 'disabled'} aria-label="${esc(T('Descendre', 'Move down'))}">${I('<path d="M6 9l6 6 6-6"/>', 16)}</button><button class="ibtn" data-act="q-del" data-v="${i}" aria-label="${esc(T('Retirer', 'Remove'))}">${I('<path d="M6 6l12 12M18 6L6 18"/>', 16)}</button></span></li>`).join('')}</ol>
-    ${rows.length > 5 ? `<button class="alink" data-act="q-all">${esc(S.qAll ? T('Réduire', 'Show less') : T(`Tout voir (${rows.length})`, `Show all (${rows.length})`))}</button>` : ''}
+    ${rows.length > 5 ? `<button class="alink" data-act="q-all">${esc(S.qAll ? T('Réduire', 'Show less') : T(`Tout (${rows.length})`, `All (${rows.length})`))}</button>` : ''}
   </section>`;
 }
 
@@ -243,7 +243,7 @@ function paintMem(g) {
   const el = $('#memhint');
   if (!el) return;
   const v = MEM[g.id]?.v;
-  el.innerHTML = v ? `${esc(T(`Il te manque ${mo(v.manque_mo)} pour ce jeu`, `${mo(v.manque_mo)} of RAM missing for this game`))}${VIG.caps.devKill && devWorth(DEV.v) ? ` · <button class="alink" data-act="dev-kill" style="min-height:0">${esc(T('Tout couper', 'Stop dev servers'))}</button>` : ''}` : '';
+  el.innerHTML = v ? `${esc(T(`Manque ${mo(v.manque_mo)} de RAM`, `${mo(v.manque_mo)} RAM short`))}${VIG.caps.devKill && devWorth(DEV.v) ? ` · <button class="alink" data-act="dev-kill" style="min-height:0">${esc(T('Tout couper', 'Stop dev servers'))}</button>` : ''}` : '';
   el.hidden = !v;
 }
 
@@ -533,7 +533,7 @@ function filtered() {
   return S.dir === 'asc' ? l.reverse() : l;
 }
 const arrow = () => (S.dir === 'asc' ? '↑' : '↓');
-const SORTS = [['recent', 'Joués récemment'], ['hours', 'Temps de jeu'], ['achn', 'Succès obtenus'], ['rating', 'Ma note'], ['pct', 'Complétion des succès'], ['az', 'Alphabétique'], ['size', 'Taille sur disque']];
+const SORTS = [['recent', 'Récents'], ['hours', 'Temps de jeu'], ['achn', 'Succès'], ['rating', 'Ma note'], ['pct', 'Complétion'], ['az', 'Alphabétique'], ['size', 'Taille']];
 
 const normN = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 /** Every free-to-keep offer, all stores, flagged when already in the library. */
@@ -585,7 +585,7 @@ function optsSlot() {
   sm.innerHTML = S.menu === 'status' ? `<div class="menu solid" role="menu" style="left:0;top:72px">
     ${STATUSES.map((k) => `<button class="mi" role="menuitemradio" aria-checked="${stat(g) === k}" data-act="status" data-v="${k}"><span class="cdot" style="background:${ST[k][1]}"></span>${esc(ST[k][0])}${stat(g) === k ? icon.check : ''}</button>`).join('')}
     ${stat(g) ? `<div class="sep"></div><button class="mi" data-act="status" data-v="">${esc(T('Aucun statut', 'No status'))}</button>` : ''}
-    <div class="sep"></div><button class="mi" data-act="q-tog">${inQueue(g) ? esc(T('Retirer de « À jouer ensuite »', 'Remove from Play next')) : esc(T('Ajouter à « À jouer ensuite »', 'Add to Play next'))}</button>
+    <div class="sep"></div><button class="mi" data-act="q-tog">${inQueue(g) ? esc(T('Retirer de la file', 'Remove from queue')) : esc(T('Ajouter à la file', 'Add to queue'))}</button>
   </div>` : '';
 }
 /** Menus only: never re-render the page behind them (no layout jump). */
@@ -683,7 +683,7 @@ function paintHome() {
       <div class="sec-head">
         <div><h2>${S.st || S.vn ? `<span data-notr>${esc(viewName())}</span>${!S.vn && col !== 'Tout' ? ` · ${esc(X(lbl(col)))}` : ''}` : col === 'Tout' ? 'Tous les jeux' : esc(lbl(col))}</h2><span class="muted">${list.length}${S.q ? ` · « ${esc(S.q)} »` : ''}</span></div>
         <div class="row2">
-          ${isCustom(col) ? `<button class="btn2" data-act="delcol" data-v="${esc(col)}">Supprimer la collection</button>` : ''}
+          ${isCustom(col) ? `<button class="btn2" data-act="delcol" data-v="${esc(col)}">Supprimer</button>` : ''}
           <button class="glass pillbtn" data-act="addgame" title=".exe, .lnk">+ Jeu</button>
           <div class="glass seg vt" role="group" aria-label="Affichage">
             <button data-act="layout" data-v="grid" aria-pressed="${!isList()}" aria-label="Grille">${I('<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>', 16)}</button>
@@ -691,13 +691,13 @@ function paintHome() {
           </div>
           <div class="anchor">
             <button class="glass pillbtn" data-act="menu" data-menu="sort" aria-expanded="${S.menu === 'sort'}">
-              ${I('<path d="M4 6h16M7 12h10M10 18h4"/>', 16)} Trier : <strong>${SORTS.find((s) => s[0] === S.sort)[1]}</strong> ${arrow()}</button>
+              ${I('<path d="M4 6h16M7 12h10M10 18h4"/>', 16)} <strong>${SORTS.find((s) => s[0] === S.sort)[1]}</strong> ${arrow()}</button>
             <div id="sort-menu"></div>
           </div>
         </div>
       </div>
       ${viewBar()}
-      ${list.length ? '<div id="vgrid" class="vgrid"></div>' : `<div class="grid"><div class="empty">${S.games.length ? 'Aucun jeu ne correspond.' : S.busy ? 'Analyse…' : 'Aucun jeu détecté.'}</div></div>`}
+      ${list.length ? '<div id="vgrid" class="vgrid"></div>' : `<div class="grid"><div class="empty">${S.games.length ? 'Aucun jeu' : S.busy ? 'Analyse…' : 'Aucun jeu'}</div></div>`}
     </section>`);
   layoutGrid();
   sortMenu();
@@ -758,7 +758,7 @@ function optsMenu(g) {
         ${g.steamAppid ? `<button class="mi" data-act="url" data-v="https://store.steampowered.com/app/${g.steamAppid}">Page Steam</button>` : ''}
         <div class="sep"></div>
         <button class="mi" data-act="hide">${isHidden(g) ? 'Afficher' : 'Masquer'}</button>
-        ${g.source === 'pc' ? '<button class="mi danger" data-act="removegame">Retirer de la bibliothèque</button>' : ''}<button hidden></button>
+        ${g.source === 'pc' ? '<button class="mi danger" data-act="removegame">Retirer</button>' : ''}<button hidden></button>
       </div>` : ''}
     </div>
     <button class="mi" data-act="reach">Recharger</button>
@@ -768,8 +768,8 @@ function optsMenu(g) {
 function achPanel(g) {
   const a = S.ach[g.id];
   if (a === undefined || a === null) return '<div class="empty">…</div>';
-  const note = a.note ? `<div class="note">${esc(a.note)}${/Paramètres|clé|Connecte/.test(a.note) ? ' <button class="btn2 pri" data-act="settings">Paramètres</button>' : ''}</div>` : '';
-  if (!a.total) return `<div style="padding-top:20px">${note || '<div class="empty">Aucun succès.</div>'}</div>`;
+  const note = a.note ? `<div class="note">${esc(a.note)}${/Clé|Connecte/.test(a.note) ? ' <button class="btn2 pri" data-act="settings">Paramètres</button>' : ''}</div>` : '';
+  if (!a.total) return `<div style="padding-top:20px">${note || '<div class="empty">Aucun</div>'}</div>`;
   const p = Math.round((a.unlocked / a.total) * 100);
   let l = a.list;
   if (S.achF === 'got') l = l.filter((x) => x.unlocked);
@@ -788,28 +788,28 @@ function achPanel(g) {
         ${x.icon ? `<img src="${esc(th(x.icon, 104))}" alt="" loading="lazy" data-err="hide">` : '<span style="width:52px;height:52px;border-radius:12px;background:#222;flex:none"></span>'}
         <span class="t"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></span>
         <span class="r">${x.rarity != null ? (x.rarity < 10 ? `<span class="rare">${dec(x.rarity)}${PS}%</span>` : `${Math.round(x.rarity)}${PS}%`) : ''}<span>${x.unlocked ? (x.unlockTime ? day(x.unlockTime) : 'Débloqué') : 'Verrouillé'}</span></span>
-      </div>`).join('') || '<div class="empty">Rien dans ce filtre.</div>'}</div>
+      </div>`).join('') || '<div class="empty">Aucun</div>'}</div>
     ${l.length > S.achShow ? `<div class="more-row"><button class="btn2" data-act="achmore">Afficher plus</button><span class="muted">${S.achShow} / ${l.length}</span></div>` : ''}`;
 }
 
 function newsPanel(g) {
   const list = g.steamAppid ? S.news[g.steamAppid] : null;
-  if (!g.steamAppid) return `<div class="empty">Aucune actu.</div>`;
-  if (!list || !list.length) return `<div class="empty">${list ? 'Aucune actu.' : '…'}</div>`;
+  if (!g.steamAppid) return `<div class="empty">Aucune</div>`;
+  if (!list || !list.length) return `<div class="empty">${list ? 'Aucune' : '…'}</div>`;
   return list.map((n, i) => `<div class="nrow">
       <button class="acc" data-act="news" data-v="${i}" aria-expanded="${S.openNews === i}">
         <span class="b ${i === 0 ? 'first' : ''}">${esc(ago(n.date))}</span>
         <span class="t"><span>${esc(n.title)}</span><span class="muted" style="font-size:13px">${esc(day(n.date))}</span></span>
         ${icon.chev}
       </button>
-      ${S.openNews === i ? `<div class="nbody"><span>${esc(n.body || '—')}</span><button class="alink" data-act="url" data-v="${esc(n.url)}">Lire en entier ↗</button></div>` : ''}
+      ${S.openNews === i ? `<div class="nbody"><span>${esc(n.body || '—')}</span><button class="alink" data-act="url" data-v="${esc(n.url)}">Lire ↗</button></div>` : ''}
     </div>`).join('');
 }
 
 function shotsPanel(g) {
   const l = S.shots[g.id];
   if (!l) return '<div class="empty">…</div>';
-  if (!l.length) return `<div class="empty">${g.source === 'steam' ? 'Aucune capture (F12 en jeu).' : 'Steam uniquement.'}</div>`;
+  if (!l.length) return `<div class="empty">${g.source === 'steam' ? 'Aucune' : 'Steam seulement'}</div>`;
   const w = dpr() > 1.3 ? 720 : 480;
   return `<div class="shots">${l.map((p) => `<button class="shot" data-act="openfile" data-v="${esc(p)}" ><img src="${esc(loc(p, w))}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>`;
 }
@@ -842,7 +842,7 @@ function reviewPanel(g) {
       <button class="heart" data-act="heart" aria-pressed="${!!r.heart}" aria-label="Coup de cœur">${heartSvg(!!r.heart)}</button>
       ${r.stars ? `<span class="rv">${dec(r.stars)}</span>` : ''}</div>
     <label for="review-ta" class="sr">Avis</label>
-    <textarea id="review-ta" rows="6" placeholder="Écris quelque chose…">${esc(draft(g, 'review') ?? (r.review || ''))}</textarea>
+    <textarea id="review-ta" rows="6" placeholder="…">${esc(draft(g, 'review') ?? (r.review || ''))}</textarea>
     <div class="btns"><button class="save" data-act="save-review">Enregistrer</button></div>
   </div>`;
 }
@@ -871,10 +871,10 @@ function tunePanel(g) {
   const gpu = r.gpu;
   const pcLine = [gpu.name.replace(/^NVIDIA GeForce |^AMD Radeon /, ''), `${Math.round(gpu.vram)} ${T('Go', 'GB')}`, cpuShort(HW.cpu), `${Math.round(HW.ramMb / 1024)} ${T('Go', 'GB')}`, `${HW.width} × ${HW.height} · ${HW.hz} Hz`, gpu.dlss ? 'DLSS' : ''].filter(Boolean);
   const fpsOpts = [...new Set([60, 90, 120, 144, 165, 240, HW.hz].filter((x) => x <= HW.hz))].sort((a, b) => a - b);
-  const verdict = r.verdict === 'out' ? T(`${r.goal} images/s hors de portée dans ce jeu : réglages au plus léger`, `${r.goal} FPS is out of reach in this game: lightest settings`)
-    : r.verdict === 'tight' ? T(`${r.goal} images/s : atteignable, sans grande marge`, `${r.goal} FPS: reachable, with little headroom`)
-      : T(`${r.goal} images/s : atteignable avec de la marge`, `${r.goal} FPS: reachable with headroom`);
-  const cpuNote = r.cpuLimited ? `<span class="tn-cpu">${esc(T(`Au-delà d'environ ${Math.round(r.goal * 0.8 / 10) * 10} images/s en ville, le processeur limite : les graphismes n'y peuvent plus grand-chose.`, `Beyond about ${Math.round(r.goal * 0.8 / 10) * 10} FPS in the city, the CPU is the limit: graphics settings won't help much more.`))}</span>` : '';
+  const verdict = r.verdict === 'out' ? T(`${r.goal} i/s : hors de portée`, `${r.goal} FPS: out of reach`)
+    : r.verdict === 'tight' ? T(`${r.goal} i/s : juste`, `${r.goal} FPS: tight`)
+      : T(`${r.goal} i/s : à l'aise`, `${r.goal} FPS: comfortable`);
+  const cpuNote = r.cpuLimited ? `<span class="tn-cpu" title="${esc(T(`Au-delà d'environ ${Math.round(r.goal * 0.8 / 10) * 10} i/s, baisser les graphismes n'aide presque plus.`, `Beyond about ${Math.round(r.goal * 0.8 / 10) * 10} FPS, lower graphics barely help.`))}">${esc(T('Processeur limitant', 'CPU limited'))}</span>` : '';
   const head = `<div class="tn-head" data-notr>
       <div class="tn-pc"><span class="k">${esc(T('TON PC', 'YOUR PC'))}</span><span>${pcLine.map(esc).join(' · ')}</span></div>
       <div class="tn-ctl">
@@ -887,29 +887,28 @@ function tunePanel(g) {
       ${sh ? `<div class="tn-verdict ${r.verdict}"><b>${esc(verdict)} · ${esc(r.upscaler)} ${esc(r.scale[LANG] || r.scale.fr)}</b>${cpuNote}</div>` : ''}
     </div>`;
   if (!sh) {
-    return `<div class="tn">${head}<p class="muted tn-note" data-notr>${esc(T('Pas encore de fiche pour ce jeu : conseils généraux pour ton PC.', 'No sheet for this game yet: general advice for your PC.'))}</p>
-      <div class="tn-gen" data-notr>${r.generic.map((x) => `<div class="tn-card"><span class="k">${esc(x.k.toUpperCase())}</span><b>${esc(x.v)}</b><span class="muted">${esc(x.why)}</span></div>`).join('')}</div></div>`;
+    return `<div class="tn">${head}<p class="muted tn-note" data-notr>${esc(T('Conseils généraux', 'General advice'))}</p>
+      <div class="tn-gen" data-notr>${r.generic.map((x) => `<div class="tn-card" title="${esc(x.why)}"><span class="k">${esc(x.k.toUpperCase())}</span><b>${esc(x.v)}</b></div>`).join('')}</div></div>`;
   }
   const known = TUNE_CUR[g.id];
   const changes = known ? r.rows.filter((x) => x.current !== undefined && String(x.current) !== String(x.rec)).length : 0;
   TUNE_LAST[g.id] = r;
   const actions = known ? `<div class="row2 tn-act" data-notr>
-      <button class="btn2 pri" data-act="tune-apply"${changes ? '' : ' disabled'}>${esc(changes ? T(`Appliquer les ${changes} changement(s)`, `Apply ${changes} change(s)`) : T('Déjà à jour', 'Already applied'))}</button>
-      ${known.backup ? `<button class="btn2" data-act="tune-restore" title="${esc(known.backup)}">${esc(T('Remettre ma config d\'avant Ultimate', 'Restore my settings from before Ultimate'))}</button>` : ''}
-      <span class="muted" style="font-size:12px">${esc(T('Ta config d\'origine est sauvegardée à côté du fichier du jeu au premier essai. Jeu fermé obligatoire.', 'Your original settings are saved next to the game\'s file the first time. The game must be closed.'))}</span>
+      <button class="btn2 pri" data-act="tune-apply" title="${esc(T('Ta config d\'origine est gardée à côté du fichier. Jeu fermé obligatoire.', 'Your original settings are kept next to the file. The game must be closed.'))}"${changes ? '' : ' disabled'}>${esc(changes ? T(`Appliquer (${changes})`, `Apply (${changes})`) : T('Déjà à jour', 'Already applied'))}</button>
+      ${known.backup ? `<button class="btn2" data-act="tune-restore" title="${esc(known.backup)}">${esc(T('Config d\'avant', 'Previous settings'))}</button>` : ''}
     </div>` : '';
   const src = Object.fromEntries(sh.sources.map((x) => [x.id, x]));
   return `<div class="tn">${head}
-    <p class="muted tn-note" data-notr>${known ? esc(T(`${changes} réglage(s) diffèrent de ta config actuelle.`, `${changes} setting(s) differ from your current config.`)) : esc(T('Config actuelle du jeu introuvable : seuls les conseils sont affichés.', 'Current game config not found: showing recommendations only.'))}</p>
+    ${known ? '' : `<p class="muted tn-note" data-notr>${esc(T('Config introuvable', 'Config not found'))}</p>`}
     ${actions}
     <div class="tn-table" role="table" data-notr>
-      <div class="tn-row th" role="row"><span role="columnheader">${esc(T('Réglage', 'Setting'))}</span><span role="columnheader">${esc(T('Actuel', 'Current'))}</span><span role="columnheader">${esc(T('Conseillé', 'Recommended'))}</span><span role="columnheader">${esc(T('Pourquoi', 'Why'))}</span></div>
+      <div class="tn-row th" role="row"><span role="columnheader">${esc(T('Réglage', 'Setting'))}</span><span role="columnheader">${esc(T('Actuel', 'Current'))}</span><span role="columnheader">${esc(T('Conseillé', 'Recommended'))}</span></div>
       ${r.rows.map((x) => {
         const diff = known && x.current !== undefined && String(x.current) !== String(x.rec);
-        return `<div class="tn-row${diff ? ' diff' : ''}" role="row"><span role="cell">${esc(x.label)}</span><span role="cell" class="muted">${known ? esc(tv(x.current)) : '—'}</span><span role="cell"><b>${esc(tv(x.rec))}</b></span><span role="cell" class="muted">${esc(x.reason)}${(x.src || []).length ? ` <span class="tn-src">${x.src.map((k) => esc(k.toUpperCase())).join(' · ')}</span>` : ''}</span></div>`;
+        return `<div class="tn-row${diff ? ' diff' : ''}" role="row" title="${esc(x.reason)}"><span role="cell">${esc(x.label)}</span><span role="cell" class="muted">${known ? esc(tv(x.current)) : '—'}</span><span role="cell"><b>${esc(tv(x.rec))}</b></span></div>`;
       }).join('')}
     </div>
-    <p class="muted tn-foot" data-notr>${esc(T('Sources :', 'Sources:'))} <br>${sh.sources.map((x) => `<button class="alink" data-act="url" data-v="${esc(x.url)}" style="min-height:0">${esc(x.id.toUpperCase())} · ${esc(LANG === 'en' ? x.nameEn || x.name : x.name)}</button>`).join('<br>')}<br>${esc(T('Estimations sans chiffres d\'images/s promis.', 'Estimates, no promised FPS numbers.'))}</p></div>`;
+    <p class="muted tn-foot" data-notr>${esc(T('Sources :', 'Sources:'))} <br>${sh.sources.map((x) => `<button class="alink" data-act="url" data-v="${esc(x.url)}" style="min-height:0">${esc(x.id.toUpperCase())} · ${esc(LANG === 'en' ? x.nameEn || x.name : x.name)}</button>`).join('<br>')}</p></div>`;
 }
 async function tuneWrite(g, restore) {
   const sh = sheetFor(g), r = TUNE_LAST[g.id];
@@ -944,7 +943,7 @@ function memoPanel(g) {
   const memo = memoOf(g.id) || '', dr = draft(g, 'memo');
   return `<div class="memo-tab">
     <label for="memo-ta" class="sr">Mémo</label>
-    <textarea id="memo-ta" rows="6" placeholder="Écris quelque chose…">${esc(dr ?? memo)}</textarea>
+    <textarea id="memo-ta" rows="6" placeholder="…">${esc(dr ?? memo)}</textarea>
     <div class="btns"><button class="save" data-act="save-memo">Enregistrer</button><span class="muted" id="memo-state">${dr !== null ? 'Non enregistré' : memo ? 'Enregistré' : ''}</span></div>
   </div>`;
 }
@@ -970,7 +969,7 @@ function paintGame() {
     <section class="ghero">
       <div class="body">
         <div class="gmain">
-          <span class="kicker"><span class="dot"></span>${g.update ? 'MISE À JOUR DISPONIBLE' : !g.installed ? 'NON INSTALLÉ' : g.lastPlayed ? ago(g.lastPlayed).toUpperCase() : ''}</span>
+          <span class="kicker"><span class="dot"></span>${g.update ? 'MISE À JOUR' : !g.installed ? 'NON INSTALLÉ' : g.lastPlayed ? ago(g.lastPlayed).toUpperCase() : ''}</span>
           ${title}
           <div class="tags">
             ${g.copies ? g.copies.map((c) => `<button class="tag glass${c.id === g.id ? ' on' : ''}" data-act="copy" data-v="${esc(c.id)}" aria-pressed="${c.id === g.id}" title="${esc(`${c.id === g.id ? T('Copie lancée par Jouer', 'The copy Play starts') : T('Lancer plutôt cette copie', 'Start this copy instead')} · ${fmtH(c.playtimeMin)}${c.installed ? '' : ` · ${T('non installée', 'not installed')}`}`)}">${c.id === g.id ? icon.tick : ''}${SRC[c.source]}</button>`).join('') : `<span class="tag glass">${SRC[g.source]}</span>`}
@@ -1017,7 +1016,7 @@ function paintGame() {
         ${body}
       </div>
     </section>
-    ${similar.length ? `<section class="similar"><div class="sec-head"><div><h2>${esc(lbl(g.tags[0]))}</h2></div><button class="alink" data-act="gocol" data-v="${esc(g.tags[0])}">Voir la collection →</button></div>
+    ${similar.length ? `<section class="similar"><div class="sec-head"><div><h2>${esc(lbl(g.tags[0]))}</h2></div><button class="alink" data-act="gocol" data-v="${esc(g.tags[0])}">Tout →</button></div>
       <div class="grid row">${similar.map(cover).join('')}</div></section>` : ''}`;
 }
 
@@ -1053,7 +1052,7 @@ function renderTrophy() {
         <span class="hof-meta"><b class="nm">${esc(g.name)}</b>
           <span>${sumOf(g.id)[1]} ${T('succès', sumOf(g.id)[1] > 1 ? 'achievements' : 'achievement')} · ${fmtH(g.playtimeMin)}</span>
           <span class="hof-date">${S.trophyDates[g.id] ? day(S.trophyDates[g.id]) : ''}</span></span>
-      </button>`).join('') || `<div class="empty">${T('Aucun jeu à 100 % pour l’instant.', 'No 100% games yet.')}</div>`}
+      </button>`).join('') || `<div class="empty">${T('Aucun', 'None')}</div>`}
     </section>`;
 }
 
@@ -1099,11 +1098,8 @@ function recapBox() {
   const prev = shift(p, -1), since = Object.keys(S.days).sort()[0] || '';
   const diff = p < last && since && since.slice(0, p.length) < prev && old.total && r.total ? Math.round((r.total / old.total - 1) * 100) : null;
   const fig = (v, k) => `<div><b>${v}</b><span>${esc(k)}</span></div>`;
-  const body = !r.total ? `<p class="muted">${esc(T('Aucune partie enregistrée sur cette période.', 'Nothing recorded for this period.'))}</p>` : `
-    <div class="rc-fig">${fig(fmtH(r.total), T('de jeu', 'played'))}${fig(r.days, T(r.days > 1 ? 'jours joués' : 'jour joué', r.days > 1 ? 'days played' : 'day played'))}${fig(r.count, T(r.count > 1 ? 'jeux' : 'jeu', r.count > 1 ? 'games' : 'game'))}${fig(hm(Math.round(r.total / r.days)), T('par jour joué', 'per day played'))}${fig(r.streak, T('jours d\'affilée au mieux', 'best streak, in days'))}</div>
-    <p>${r.top[0] ? `${esc(T('Surtout', 'Mostly'))} <b>${esc(r.top[0].g.name)}</b>${esc(T(` : ${hm(r.top[0].min)}, soit ${Math.round((r.top[0].min / r.total) * 100)} % de ton temps.`, `: ${hm(r.top[0].min)}, ${Math.round((r.top[0].min / r.total) * 100)}% of your time.`))}` : ''}
-      ${esc(T(`Plus grosse journée : ${keyDate(r.best.key)}, ${hm(r.best.min)}.`, `Biggest day: ${keyDate(r.best.key)}, ${hm(r.best.min)}.`))}
-      ${diff === null ? '' : esc(T(`${diff >= 0 ? `${diff} % de plus` : `${-diff} % de moins`} ${year ? 'que l\'année d\'avant' : 'que le mois d\'avant'}.`, `${diff >= 0 ? `${diff}% more` : `${-diff}% less`} than the ${year ? 'year' : 'month'} before.`))}</p>
+  const body = !r.total ? `<p class="muted">${esc(T('Aucune partie', 'Nothing'))}</p>` : `
+    <div class="rc-fig">${fig(fmtH(r.total), T('de jeu', 'played'))}${fig(r.days, T(r.days > 1 ? 'jours joués' : 'jour joué', r.days > 1 ? 'days played' : 'day played'))}${fig(r.count, T(r.count > 1 ? 'jeux' : 'jeu', r.count > 1 ? 'games' : 'game'))}${fig(hm(Math.round(r.total / r.days)), T('par jour', 'per day'))}${fig(r.streak, T('d\'affilée', 'in a row'))}${fig(hm(r.best.min), `${T('record', 'best')}, ${keyDate(r.best.key, { day: 'numeric', month: 'short' })}`)}${diff === null ? '' : fig(`${diff > 0 ? '+' : ''}${diff}${PS}%`, `${T('depuis', 'since')} ${perName(prev)}`)}</div>
     <div class="rc-cols"><ol>${r.top.slice(0, year ? 10 : 5).map((x) => `<li><button data-act="sel" data-id="${esc(x.g.id)}">${esc(x.g.name)}</button><span>${hm(x.min)}</span></li>`).join('')}</ol>
       <dl>${r.genres.length ? `<dt>${esc(T('Genres', 'Genres'))}</dt><dd>${r.genres.slice(0, 3).map(([t, m]) => `${esc(X(lbl(t)))} (${hm(m)})`).join(', ')}</dd>` : ''}
         ${r.fresh.length ? `<dt>${esc(T('Découverts', 'Discovered'))}</dt><dd>${names(r.fresh.slice(0, 8))}${r.fresh.length > 8 ? '…' : ''}</dd>` : ''}
@@ -1141,7 +1137,7 @@ function renderStats() {
     <section class="home-head"><div><h1>Statistiques</h1></div>
       <div class="kpis glass">
         <div><span class="k">TOTAL</span><span class="v">${fmtH(total)}</span><span class="muted" style="font-size:12px">${(total / 60 / 24).toFixed(0)} ${T('j', 'd')}</span></div>
-        <div><span class="k">2 DERNIÈRES SEMAINES</span><span class="v">${recent ? fmtH(recent) : '—'}</span></div>
+        <div><span class="k">2 SEMAINES</span><span class="v">${recent ? fmtH(recent) : '—'}</span></div>
         <div><span class="k">${T('JOUÉS EN', 'PLAYED IN')} ${year}</span><span class="v">${thisYear.length}</span></div>
         <div><span class="k">SÉRIE</span><span class="v">${streak}<small>${T('j', 'd')}</small></span></div>
       </div></section>
@@ -1154,7 +1150,7 @@ function renderStats() {
       <div style="display:flex;flex-direction:column;gap:20px">
         <section class="panel glass sbox"><h3>30 derniers jours</h3>
           ${last30.some((d) => d[1]) ? `<div class="vbars">${last30.map(([d, m]) => `<span title="${d} · ${fmtH(m)}" style="height:${Math.max(2, (m / dmax) * 100)}%"></span>`).join('')}</div>`
-            : '<span class="muted">Dès demain.</span>'}
+            : '<span class="muted">—</span>'}
           ${recentTop.length ? `<h3 style="margin-top:12px">Ces 2 semaines</h3>${recentTop.map((g) => `<span class="mini"><b>${esc(g.name)}</b><span>${fmtH(g.recentMin)}</span></span>`).join('')}` : ''}
         </section>
         <section class="panel glass sbox"><h3>Par genre</h3>
@@ -1200,7 +1196,7 @@ function renderFriends() {
   const st = (x) => (x.game ? `<span style="color:#6EE7A8">${esc(x.game)}</span>` : x.state ? '<span style="color:#8DB8FF">En ligne</span>' : esc(ago(x.lastOff)));
   $('#friends-menu').innerHTML = `<div class="menu solid" style="right:0;top:54px;width:360px;max-height:70vh;overflow:auto;padding:10px">
     <span class="mh">AMIS STEAM</span>
-    ${f === null ? '<span class="muted" style="padding:12px">Chargement…</span>' : !f.length ? `<span class="muted" style="padding:12px">${S.acc.steamKey ? 'Aucun ami visible (liste privée ?).' : 'Ajoute ta clé Steam dans les Paramètres.'}</span>`
+    ${f === null ? '<span class="muted" style="padding:12px">Chargement…</span>' : !f.length ? `<span class="muted" style="padding:12px">${S.acc.steamKey ? 'Aucun' : 'Clé Steam requise'}</span>`
       : f.map((x) => {
         const g = x.appid && S.games.find((y) => y.steamAppid === x.appid);
         return `<${g ? `button class="mi fitem" data-act="sel" data-id="${esc(g.id)}"` : 'div class="mi fitem"'}><img src="${esc(x.avatar)}" alt="" loading="lazy"><span style="display:flex;flex-direction:column;min-width:0"><b>${esc(x.name)}</b><span class="s">${st(x)}</span></span></${g ? 'button' : 'div'}>`;
@@ -1233,11 +1229,11 @@ function renderModal() {
       <h2 style="margin:0">Modifier le jeu</h2>
       <span class="muted" style="word-break:break-all">${esc(e.exe || '')}</span>
       <label for="eg-name">Nom</label><input id="eg-name" type="text" value="${esc(e.name)}">
-      <label for="eg-q">Jeu Steam associé</label>
+      <label for="eg-q">Fiche Steam</label>
       <div class="row2"><input id="eg-q" type="search" value="${esc(e.q ?? e.name)}" style="flex:1"><button class="btn2" data-act="eg-search">Chercher</button></div>
       <div class="hits">${(e.hits || []).map((h) => `<button class="hit${e.appid === h.id ? ' on' : ''}" data-act="eg-pick" data-v="${h.id}"><img src="${esc(h.img)}" alt="">${esc(h.name)}</button>`).join('') || (e.hits ? '<span class="muted">Aucun résultat.</span>' : '')}</div>
       <span class="muted">${e.appid ? `Steam #${e.appid}` : '—'} <button class="alink" data-act="eg-none" style="min-height:0">Aucun</button></span>
-      <div class="row2" style="justify-content:space-between"><button class="btn2 danger" data-act="eg-remove">Retirer de la bibliothèque</button>
+      <div class="row2" style="justify-content:space-between"><button class="btn2 danger" data-act="eg-remove">Retirer</button>
         <span class="row2"><button class="btn2" data-act="close-modal">Annuler</button><button class="btn2 pri" data-act="eg-save">Enregistrer</button></span></div>
     </div></div>`;
     return;
@@ -1274,8 +1270,8 @@ function renderModal() {
 
       <div class="box"><h3>Général</h3>
         <div class="srow"><span>Langue</span>${seg('lang', LANG, [['en', 'English'], ['fr', 'Français']], 'Langue')}</div>
-        ${tog('closeToTray', 'Garder en fond à la fermeture')}
-        ${tog('closeInGame', 'Fermer la fenêtre pendant une partie (libère la mémoire)')}
+        ${tog('closeToTray', 'Garder en fond')}
+        ${tog('closeInGame', 'Fermer pendant une partie')}
         ${tog('autostart', 'Lancer avec Windows')}
         ${tog('notify', 'Notifications')}
         ${ltog('big', 'Mode manette')}
@@ -1284,8 +1280,8 @@ function renderModal() {
       </div>
 
       <div class="box"><h3>Apparence</h3>
-        ${shRaw ? ltog('follow', 'Suivre le thème partagé') : ''}
-        ${SH ? `<span class="muted" style="font-size:12px">${esc(T('Couleurs, fond, accent et animations viennent du thème partagé.', 'Colours, background, accent and animations come from the shared theme.'))}</span>` : `
+        ${shRaw ? ltog('follow', 'Thème partagé') : ''}
+        ${SH ? '' : `
         <div class="srow"><span>Accent</span>${seg('acc-mode', P.accentMode, [['dyn', 'Auto'], ['fixed', 'Fixe']], 'Accent')}</div>
         ${P.accentMode === 'fixed' ? `<div class="row2">${PALETTE.map((c) => `<button class="swatch" data-act="acc-col" data-v="${c}" aria-label="${c}" aria-pressed="${P.accentFixed === c}" style="background:${c}"></button>`).join('')}
           <label class="swatch custom" style="background:${P.accentFixed}"><input id="acc-pick" type="color" value="${P.accentFixed}" class="sr"></label></div>` : ''}
@@ -1306,14 +1302,14 @@ function renderModal() {
       </div>
 
       <div class="box"><h3>Lookout ${VIG.found ? '<span class="ok">✓</span>' : ''}</h3>
-        ${tog('gameMode', 'Mode jeu pendant les parties', !VIG.caps.gameMode)}
-        ${tog('devGuard', 'Prévenir si des serveurs de dev tournent', !VIG.caps.devState)}
+        ${tog('gameMode', 'Mode jeu', !VIG.caps.gameMode)}
+        ${tog('devGuard', 'Alerte serveurs de dev', !VIG.caps.devState)}
         <div class="row2"><input id="vg-path" type="text" value="${esc(u.vigiePath || '')}" placeholder="…\\Copper\\Lookout\\Lookout.exe" aria-label="Chemin de Lookout" style="flex:1"></div>
-        <span class="muted" style="font-size:12px;word-break:break-all">${VIG.found ? esc(VIG.path) + (VIG.caps.devState ? '' : ` · ${esc(T('garde-fou dev : Lookout trop ancien', 'dev guard: Lookout too old'))}`) : 'Lookout introuvable : options inactives.'}</span>
+        <span class="muted" style="font-size:12px;word-break:break-all">${VIG.found ? esc(VIG.path) + (VIG.caps.devState ? '' : ` · ${esc(T('trop ancien', 'too old'))}`) : 'Introuvable'}</span>
       </div>
 
       <div class="box"><h3>Sauvegardes</h3>
-        ${tog('autoBackup', 'Après chaque session')}
+        ${tog('autoBackup', 'Automatiques')}
         <div class="row2"><input id="bk-dir" type="text" value="${esc(u.backupDir || '')}" placeholder="Documents\\Ultimate - Sauvegardes" aria-label="Dossier" style="flex:1"><button class="btn2" data-act="bkopen">Ouvrir</button></div>
       </div>
 
@@ -1322,7 +1318,7 @@ function renderModal() {
         ${a.steamKey ? '<div class="row2"><button class="btn2" data-act="steam-del">Retirer la clé</button></div>' : `
           <div class="row2"><input id="steam-key" type="password" autocomplete="off" spellcheck="false" placeholder="Clé API" aria-label="Clé API" style="flex:1">
             <button class="btn2 pri" data-act="steam-save">OK</button></div>
-          <span class="muted" style="font-size:12px"><button class="alink" data-act="url" data-v="https://steamcommunity.com/dev/apikey" style="min-height:0">Obtenir une clé ↗</button> · domaine : localhost · profil public</span>`}
+          <span class="muted" style="font-size:12px"><button class="alink" data-act="url" data-v="https://steamcommunity.com/dev/apikey" title="${esc(T('Domaine : localhost. Profil Steam public.', 'Domain: localhost. Public Steam profile.'))}" style="min-height:0">Obtenir une clé ↗</button></span>`}
         <span class="err" id="steam-err"></span>
       </div>
 
@@ -1494,7 +1490,7 @@ document.addEventListener('click', async (e) => {
     case 'q-tog': {
       const on = !inQueue(g), all = ids(g);
       S.user.queue = [...(S.user.queue || []).filter((x) => !all.includes(x)), ...(on ? [g.id] : [])];
-      saveUser(); S.menu = null; ensureHltb(g); toast(on ? T('Ajouté à « À jouer ensuite »', 'Added to Play next') : T('Retiré de la file', 'Removed from the queue')); renderGame(); return;
+      saveUser(); S.menu = null; ensureHltb(g); toast(on ? T('Ajouté à la file', 'Added to queue') : T('Retiré', 'Removed')); renderGame(); return;
     }
     case 'q-up': case 'q-down': { const q = queue(), i = +v, j = i + (el.dataset.act === 'q-up' ? -1 : 1); if (!q[j]) return; [q[i], q[j]] = [q[j], q[i]]; setQueue(q); renderHome(); return; }
     case 'q-del': setQueue(queue().filter((_, i) => i !== +v)); renderHome(); return;
@@ -1766,10 +1762,9 @@ const pickSeen = () => { try { return new Set(JSON.parse(localStorage.getItem('p
 const pickOpts = () => ({ isGame: (g) => isGame(g) && !['done', 'dropped'].includes(stat(g)), skip: (S.user.pickSkip || []).map((id) => byId(id)?.id || id), uninstalled: !!S.user.pickUninstalled, tag: S.pick?.tag || '' });
 const TIMES = [[0, T('Peu importe', 'Any')], [30, '30 min'], [60, '1 h'], [120, '2 h'], [240, T('Une soirée', 'An evening')]];
 function fitTxt(g, f) {
-  if (f.why === 'finish') return T(`Il te reste environ ${roughH(f.left)} : tu peux le finir d'un coup`, `About ${roughH(f.left)} left: you can finish it in one go`);
-  if (f.why === 'short') return T(`${X(f.tag)} : se joue en parties courtes`, `${X(f.tag)}: good in short runs`);
-  if (f.why === 'long') return T(`${X(f.tag)} : mérite une longue soirée`, `${X(f.tag)}: worth a long evening`);
-  return T('Convient au temps que tu as', 'Fits the time you have');
+  if (f.why === 'finish') return T(`Reste ~${roughH(f.left)}`, `~${roughH(f.left)} left`);
+  if (f.why === 'short') return T('Parties courtes', 'Short runs');
+  return f.why === 'long' ? T('Longue soirée', 'Long evening') : '';
 }
 function pickNext() {
   const { tag = '', time = 0, seen = new Set() } = S.pick || {};
@@ -1801,27 +1796,27 @@ function pickHtml() {
   const p = S.pick, u = S.user, g = p.game, skipN = (u.pickSkip || []).length;
   const tags = genres(S.games, { ...pickOpts(), tag: '' });
   const foot = `<div class="pick-foot">
-      <label class="tgl"><input type="checkbox" data-pickopt="1" ${u.pickUninstalled ? 'checked' : ''}><span class="sw"></span><span><b>${esc(T('Inclure les jeux non installés', 'Include games that are not installed'))}</b></span></label>
+      <label class="tgl"><input type="checkbox" data-pickopt="1" ${u.pickUninstalled ? 'checked' : ''}><span class="sw"></span><span><b>${esc(T('Non installés aussi', 'Not installed too'))}</b></span></label>
       ${tags.length ? `<select id="pick-tag" class="sel" aria-label="${esc(T('Genre', 'Genre'))}"><option value="">${esc(T('Tous les genres', 'Any genre'))}</option>${tags.map((t) => `<option value="${esc(t)}" ${t === p.tag ? 'selected' : ''}>${esc(X(lbl(t)))}</option>`).join('')}</select>` : ''}
-      ${skipN ? `<span>${esc(T(`${skipN} jeu(x) écarté(s)`, `${skipN} game${skipN > 1 ? 's' : ''} ruled out`))} · <button class="alink" style="min-height:0;display:inline" data-act="pick-reset">${esc(T('Tout reproposer', 'Suggest them again'))}</button></span>` : ''}
+      ${skipN ? `<span>${esc(T(`${skipN} écarté${skipN > 1 ? 's' : ''}`, `${skipN} ruled out`))} · <button class="alink" style="min-height:0;display:inline" data-act="pick-reset">${esc(T('Remettre', 'Put back'))}</button></span>` : ''}
     </div>`;
   let body;
   if (!g) {
-    const msg = p.empty === 'time' ? T('Aucun jeu ne va bien avec ce temps-là. Essaie une autre durée.', 'No game fits that much time. Try another length.')
-      : p.empty === 'skipped' ? T('Tu as écarté tous les jeux possibles. Remets-les dans la liste pour en voir de nouveau.', 'You have ruled out every game that could be suggested. Put them back to see them again.')
-      : p.tag ? T('Aucun jeu de ce genre à proposer.', 'No game of that genre to suggest.')
-        : T('Rien à proposer pour l\'instant : ajoute des jeux, ou inclus ceux qui ne sont pas installés.', 'Nothing to suggest yet: add some games, or include the ones that are not installed.');
+    const msg = p.empty === 'time' ? T('Aucun pour cette durée', 'None for this length')
+      : p.empty === 'skipped' ? T('Tous écartés', 'All ruled out')
+      : p.tag ? T('Aucun de ce genre', 'None in this genre')
+        : T('Aucun', 'None');
     body = `<p class="muted pick-empty">${esc(msg)}</p>`;
   } else {
     const why = p.time ? p.why : p.why === 'new' ? T('Jamais lancé', 'Never launched')
       : p.why === 'barely' ? T(`À peine joué · ${g.playtimeMin} min`, `Barely played · ${g.playtimeMin} min`)
-        : `${g.lastPlayed ? T(`Pas joué depuis ${idle(g.lastPlayed)}`, `Not played in ${idle(g.lastPlayed)}`) : T('Pas joué récemment', 'Not played lately')} · ${fmtH(g.playtimeMin)}`;
+        : `${g.lastPlayed ? T(`Laissé ${idle(g.lastPlayed)}`, `Idle ${idle(g.lastPlayed)}`) : T('Délaissé', 'Idle')} · ${fmtH(g.playtimeMin)}`;
     body = `<div class="pick-body">
       <button class="cov pick-cov" data-act="pick-page" aria-label="${esc(g.name)}" style="--g:${g.accent || '#000'}"><span class="art" style="background:${g.deep || '#1A1A20'}"><span class="ph">${esc(g.name)}</span>${g.cover ? `<img src="${esc(coverSrc(g))}" alt="" data-err="remove">` : ''}</span></button>
       <div class="pick-info">
         <h2 class="nm">${esc(g.name)}</h2>
         <div class="tags"><span class="tag glass">${SRC[g.source]}</span>${g.installed ? '' : `<span class="tag glass">${esc(T('Non installé', 'Not installed'))}</span>`}${g.tags.slice(0, 3).map((t) => `<span class="tag glass" style="color:${catColor(t)}">${esc(lbl(t))}</span>`).join('')}</div>
-        <span class="pick-why" data-notr>${esc(why)}</span>
+        ${why ? `<span class="pick-why" data-notr>${esc(why)}</span>` : ''}
         ${memoOf(g.id) ? `<span class="muted memo" data-notr>✎ ${esc(memoOf(g.id))}</span>` : ''}
         <div class="pick-btns" data-notr>
           <button class="btn2 pri" data-act="pick-play">${esc(g.installed ? T('Jouer', 'Play') : T('Installer', 'Install'))}</button>

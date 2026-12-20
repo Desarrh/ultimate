@@ -233,6 +233,7 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     save(&st.dir.join("library.json"), &scanned);
     let _ = app.emit("library", &scanned);
     snapshot(&st);
+    refresh_tray(app);
 
     let n = scanned.iter().filter(|g| !g.enriched).count();
     if n == 0 {
@@ -766,11 +767,11 @@ async fn game_achievements(http: &reqwest::Client, g: &Game) -> accounts::AchLis
         return accounts::epic_achievements(http, ns).await;
     }
     if g.source != "steam" {
-        return none("Aucun succès.");
+        return none("Aucun");
     }
     match (g.steam_appid, accounts::secret("steam_key"), scan::steam_id()) {
         (Some(a), Some(k), Some(sid)) => accounts::steam_achievements(http, &k, sid, a).await,
-        _ => none("Clé Steam requise (Paramètres)."),
+        _ => none("Clé Steam requise"),
     }
 }
 
@@ -1038,9 +1039,7 @@ fn set_user(app: AppHandle, st: State<AppState>, mut u: User) -> Result<(), Stri
     accounts::FR.store(u.lang == "fr", std::sync::atomic::Ordering::Relaxed);
     save(&user_path(&st), &u);
     if u.lang != old.lang {
-        if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(&app, u.lang == "fr")) {
-            let _ = tray.set_menu(Some(menu));
-        }
+        refresh_tray(&app);
     }
     // the registry is only touched when the choice changes; a failure there loses nothing else
     if u.autostart != autostart_on() {
@@ -1640,10 +1639,47 @@ fn close_stale_instances() {
 }
 
 fn tray_menu(app: &AppHandle, fr: bool) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem};
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new(app)?;
+    let st = app.state::<AppState>();
+    let recent = recent_games(&st.lib.lock().unwrap(), &user(&st));
+    for (id, name) in &recent {
+        // '&' would underline the next letter
+        menu.append(&MenuItem::with_id(app, format!("play|{id}"), name.replace('&', "&&"), true, None::<&str>)?)?;
+    }
+    if !recent.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     let open = MenuItem::with_id(app, "open", if fr { "Ouvrir" } else { "Open" }, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", if fr { "Quitter" } else { "Quit" }, true, None::<&str>)?;
-    Menu::with_items(app, &[&open, &quit])
+    menu.append_items(&[&open, &quit])?;
+    Ok(menu)
+}
+
+/// The five installed games played last, for the tray menu: one line per name (copies on several stores).
+fn recent_games(lib: &[Game], u: &User) -> Vec<(String, String)> {
+    let mut l: Vec<&Game> = lib.iter().filter(|g| g.installed && g.last_played > 0 && !u.hidden.contains(&g.id) && !g.tags.iter().any(|t| t == "Logiciel" || t == "Démo" || t == "Extra")).collect();
+    l.sort_by_key(|g| std::cmp::Reverse(g.last_played));
+    let mut out: Vec<(String, String)> = vec![];
+    for g in l {
+        if out.iter().any(|(_, n)| n.eq_ignore_ascii_case(&g.name)) {
+            continue;
+        }
+        let copy = lib.iter().find(|c| c.installed && u.pref_copies.contains(&c.id) && !u.split_copies.contains(&c.id) && c.steam_appid.is_some() && c.steam_appid == g.steam_appid && c.name.eq_ignore_ascii_case(&g.name)).unwrap_or(g);
+        out.push((copy.id.clone(), g.name.chars().take(48).collect()));
+        if out.len() == 5 {
+            break;
+        }
+    }
+    out
+}
+
+/// The menu follows the library, the language and what was played last.
+fn refresh_tray(app: &AppHandle) {
+    let fr = user(&app.state::<AppState>()).lang == "fr";
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(app, fr)) {
+        let _ = tray.set_menu(Some(menu));
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1719,7 +1755,11 @@ pub fn run() {
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "open" => window::show(app, true),
                     "quit" => app.exit(0),
-                    _ => {}
+                    id => {
+                        if let Some(id) = id.strip_prefix("play|") {
+                            play_from_outside(app, id.into());
+                        }
+                    }
                 })
                 .on_tray_icon_event(|tray, ev| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
@@ -1804,6 +1844,20 @@ mod tests {
         assert_ne!(a, b);
         let _ = std::fs::remove_file(&f);
         assert!(super::exe_fingerprint(&f.to_string_lossy()).is_none());
+    }
+
+    #[test]
+    fn recent_games_for_the_tray() {
+        let g = |id: &str, name: &str, installed: bool, last_played: u64| super::Game { id: id.into(), name: name.into(), installed, last_played, steam_appid: Some(1), ..Default::default() };
+        let mut lib = vec![g("steam:1", "A", true, 50), g("epic:1", "a", true, 10), g("steam:2", "B", false, 90), g("steam:3", "C", true, 80), g("steam:4", "D", true, 0), g("steam:5", "E", true, 70)];
+        lib[5].tags = vec!["Logiciel".into()];
+        let mut u = super::User { hidden: vec!["steam:3".into()], ..Default::default() };
+        assert_eq!(super::recent_games(&lib, &u), [("steam:1".to_string(), "A".to_string())]);
+        u.pref_copies = vec!["epic:1".into()];
+        u.hidden.clear();
+        assert_eq!(super::recent_games(&lib, &u).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["steam:3", "epic:1"]);
+        lib.extend((10..20).map(|i| g(&format!("x{i}"), &format!("G{i}"), true, i)));
+        assert_eq!(super::recent_games(&lib, &u).len(), 5);
     }
 
     #[test]

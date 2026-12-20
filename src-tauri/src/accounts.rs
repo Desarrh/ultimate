@@ -83,7 +83,7 @@ pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> 
     let schema = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={key}&appid={appid}&l={}", steam_lang())).await;
     let defs = schema.as_ref().and_then(|s| s.pointer("/game/availableGameStats/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if defs.is_empty() {
-        return empty("Aucun succès.");
+        return empty("Aucun");
     }
     let player = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key={key}&steamid={sid}&appid={appid}")).await;
     let mine: HashMap<String, (bool, u64)> = player.as_ref()
@@ -115,7 +115,7 @@ pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> 
         unlocked,
         total: list.len(),
         list,
-        note: private.then(|| "Profil Steam privé (Détails de jeu → Public).".into()),
+        note: private.then(|| "Profil Steam privé".into()),
     }
 }
 
@@ -197,7 +197,7 @@ pub async fn epic_achievements(c: &Client, ns: &str) -> AchList {
     let defs = gql(c, DEFS, json!({ "sandboxId": ns, "locale": if fr() { "fr" } else { "en" } }), None).await;
     let items = defs.as_ref().and_then(|d| d.pointer("/data/Achievement/productAchievementsRecordBySandbox/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if items.is_empty() {
-        return AchList { unlocked: 0, total: 0, list: vec![], note: Some("Aucun succès.".into()) };
+        return AchList { unlocked: 0, total: 0, list: vec![], note: Some("Aucun".into()) };
     }
     let mut note = None;
     let mut mine: HashMap<String, u64> = HashMap::new();
@@ -218,7 +218,7 @@ pub async fn epic_achievements(c: &Client, ns: &str) -> AchList {
                 }
             }
         }
-        None => note = Some("Connecte Epic (Paramètres).".into()),
+        None => note = Some("Connecte Epic".into()),
     }
     let list: Vec<Ach> = items.iter().filter_map(|it| {
         let a = it.get("achievement")?;
