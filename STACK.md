@@ -32,7 +32,7 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | Réseau | Steam Web API (`IStoreBrowseService`, `ISteamNews`, `IPlayerService`, `ISteamUser`, `ISteamUserStats`, `IWishlistService`), recherche du Store, page communauté `steamcommunity.com` (scraping), Epic (OAuth, GraphQL, temps de jeu, `freeGamesPromotions`), catalogue GOG, HowLongToBeat (API privée avec jeton), manifeste Ludusavi (GitHub) |
 | Dépendances à l'exécution | WebView2 Runtime ; Steam, Epic ou GOG pour lancer leurs jeux. Vigie : facultatif (§7) |
 | Build | `npm install`, `npm run tauri dev`, `npm run tauri build` (installeur NSIS), `npm test`, `npm run audit`, `npm run test:ui` |
-| Release | `npm run release` (`scripts/release.mjs`) : build signé avec `%USERPROFILE%\.tauri\ultimate.key`, puis `latest.json`. Publication sur GitHub à la main (`gh release create`) |
+| Release | `npm run release` (`scripts/release.mjs`) : build signé avec `%USERPROFILE%\.tauri\ultimate.key`, puis `latest.json` et `SHA256SUMS`. Notes de version obligatoires (elles s'affichent dans la mise à jour). Publication sur GitHub à la main (`gh release create`) |
 | Profil release | `opt-level=3`, `lto`, `codegen-units=1`, `strip`, `panic=abort` ; en dev, dépendances en `opt-level=2` |
 | CI GitHub | `.github/workflows/ci.yml`, `windows-latest`, à chaque push sur `main` et PR : `npm ci`, `npm run build`, tests JS, `cargo test`, `cargo build --release`. Pas de job de release |
 
@@ -52,7 +52,8 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | Fichier | Rôle |
 |---|---|
 | `main.rs` | Appelle `launcher_lib::run()` ; sous-système Windows en release |
-| `lib.rs` | Types `Game`, `AppState`, `User` ; les commandes Tauri ; lancement (admin ou non) ; mode jeu ; durées moyennes en tâche de fond (`watch_hltb`) ; tray ; protocole `img://` ; mise à jour d'Ultimate ; démarrage avec Windows ; lecture et écriture des fichiers JSON |
+| `lib.rs` | Types `Game`, `AppState`, `User` ; les commandes Tauri ; lancement (admin ou non) ; mode jeu ; durées moyennes en tâche de fond (`watch_hltb`) ; tray ; protocole `img://` ; mise à jour d'Ultimate ; démarrage avec Windows |
+| `store.rs` | Fichiers de données (JSON) : lecture patiente, un fichier verrouillé n'est jamais pris pour un fichier vide ni réécrit, un fichier abîmé est mis de côté (`.illisible-<date>`), écriture entière ou pas du tout. `Store<T>` garde le contenu en mémoire |
 | `window.rs` | Vie de la fenêtre : créée à la demande, cachée puis détruite 10 s après sa fermeture, détruite dès qu'une partie est vue (`closeInGame`), rouverte derrière les autres à la fin si elle était ouverte |
 | `sessions.rs` | Suivi des parties (un seul fil), point de sauvegarde chaque minute dans `sessions.json`, reprise après un arrêt, veille non comptée, échec de lancement signalé à 20 s |
 | `activity.rs` | Minutes par jour local et par jeu (`activity.json`) : parties suivies + gain des compteurs des magasins entre deux relevés, sans compter deux fois |
@@ -66,7 +67,7 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | `extra.rs` | Amis Steam, liste de souhaits et promos, jeux gratuits Steam et GOG, captures d'écran Steam locales |
 | `accounts.rs` | Clé Steam et jetons Epic (Gestionnaire d'identification), jeux Steam possédés, succès Steam et Epic avec rareté, temps de jeu Epic |
 | `img.rs` | Protocole `img://` : `/t?w=&u=` (image distante), `/f?w=&p=` (fichier local). Réduit à la largeur affichée (jamais agrandi) et garde un cache disque `img-cache`, plafonné à 200 Mo (les images les moins récemment utilisées partent). Les gif, webp et bmp (non décodés) sont servis tels quels, sans cache |
-| `saves.rs` | Copie des fichiers de sauvegarde des jeux, d'après le manifeste Ludusavi |
+| `saves.rs` | Copie des fichiers de sauvegarde des jeux, d'après le manifeste Ludusavi. Fichiers tenus par un autre programme : réessayés, puis comptés (`<date>-incomplet`, à part des dix copies complètes) |
 
 ### Front (`src/`, plus `index.html`)
 
@@ -119,13 +120,13 @@ Direction : une page par jeu dont la couleur suit l'artwork, et un suivi personn
 | `.exe` ajouté à la main (d'où qu'il soit lancé) | oui | oui depuis Ultimate | oui |
 | `.lnk`, `.url`, `.bat` ajoutés à la main | non | non | non |
 
-Un jeu dont le processus tourne hors de son dossier d'installation n'est pas vu ; un `.exe` qui n'est qu'un lanceur (il démarre le vrai jeu puis se ferme) compte presque 0 minute.
+Un jeu dont le processus tourne hors de son dossier d'installation n'est pas vu. Un `.exe` ajouté à la main est suivi avec les programmes qu'il démarre depuis son dossier, même s'il se ferme lui-même ensuite ; un autre programme du même dossier ne compte pas.
 
 ## 4. Direction artistique
 
 Source de vérité : `src/style.css` (variables `:root`), et dans `src/main.js` les couleurs (`CAT`, `PALETTE`, `theme()`, `hexDeep()`). Fond de fenêtre `#0A0A0C` dans `tauri.conf.json`.
 
-- **Thème** : sombre uniquement (`color-scheme: dark`), panneaux translucides floutés (`.glass`) sur l'artwork flouté.
+- **Thème** : sombre par défaut, clair et fond d'image avec le thème partagé de Copper (classes `sh*` et `wp`) ; panneaux translucides floutés (`.glass`) sur l'artwork flouté.
 - **Couleurs dynamiques** : `--a` (accent) et `--d` (fond profond) suivent la couleur dominante de l'artwork du jeu ou de la collection (`meta::accent`). `hexDeep` calcule chaque canal RVB comme `canal × 0,12 + 6`. Transition du fond en 0,6 s. Accent fixe possible (`P.accentMode = 'fixed'`, couleur `P.accentFixed`).
 - **Valeurs de base** : `--a #FF6B9A`, `--d #120A10`, `--muted #B8B8C0`, `--line rgba(255,255,255,.12)`, texte `#FFFFFF`, erreur `#FF9A9A`.
 - **Surfaces** : `.glass` = `rgba(10,10,14,.55)` + flou 18 px + bordure `--line` ; `.solid` = `rgba(18,18,24,.97)` + flou 24 px + ombre `0 24px 60px rgba(0,0,0,.6)`.
@@ -220,7 +221,6 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 | `panic=abort` et `lock().unwrap()` | Un panic, même dans un thread de fond, ferme l'app sans `crash.log` (convention de DIRECTION §4) | À faire |
 | Préférences en deux endroits (`localStorage` et `user.json`) | Pas d'export unique | Accepté |
 | Sources non officielles (HowLongToBeat, client Epic, scraping `steamcommunity.com`, format de `catcache.bin`) | Peuvent casser sans préavis ; la fonction concernée affiche alors un message ou rien | Accepté |
-| Magasin figé FR / EUR (`cc=FR`) | Prix en euros même en anglais | À faire (région Windows) |
 | `endpoints: []` dans `tauri.conf.json` | L'URL de mise à jour est dans `lib.rs` | Accepté |
 | Identifiant `dev.local.launcher` hérité | Nom de dossier peu clair | Accepté (le changer déplace les données) |
 | Regroupement des doublons : la fiche Steam des jeux Epic et GOG vient d'une recherche par nom | Un jeu sans fiche n'est jamais regroupé | Accepté |
@@ -233,6 +233,7 @@ Aucune autre intégration n'est faite. Les idées (explorateur, lecteur, Tube) s
 | Commande | Contenu |
 |---|---|
 | `npm test` | `tests/fuzzy.mjs` (recherche, vitesse), `tests/tuning.mjs` (réglages conseillés), `tests/copies.mjs`, `tests/plan.mjs`, `tests/recap.mjs`, `tests/admin.mjs` (cas de `tests/admin-cases.json`, aussi vérifiés par Rust), puis `cargo test` (tests dans chaque module) |
+| `npm run test:interface` | La vraie page dans un Chromium sans fenêtre, bibliothèque inventée, Rust simulé (`tests/page.mjs`) : mémo, double-clic, `.exe` disparu, fichier verrouillé, image de fond |
 | `node tests/qol.mjs <captures> <calls.log>` | De bout en bout sur l'app lancée : recherche, palette, garde-fou, mode jeu, réglages conseillés, mémoire manquante |
 | `npm run test:ui` | De bout en bout : parcours de l'interface (`tests/ui.mjs`) |
 | `node tests/coldstart.mjs` | Démarrage à froid : au plus une reconstruction de la page par seconde |
