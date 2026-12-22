@@ -27,15 +27,16 @@ function streak(keys) {
 
 /**
  * Figures of a month ("2026-12") or a year ("2026"); `byId(id)` → the game, or undefined if it is gone
- * (its time still counts in the total). `done`: { gameId: unix seconds it was finished }.
+ * (its time still counts in the total). `done`: { gameId: unix seconds it was finished }. `since`: days that hold
+ * several evenings (see activity.rs), never a record. `from`: first day of the log when the period began before it.
  */
-export function recap(days, period, { byId, done = {} }) {
+export function recap(days, period, { byId, done = {}, since = {} }) {
   const keys = Object.keys(days).filter((k) => k.startsWith(period + '-') && dayTotal(days[k]) > 0).sort();
   const games = new Map();
   let total = 0, best = null;
   for (const k of keys) {
     const m = dayTotal(days[k]); total += m;
-    if (!best || m > best.min) best = { key: k, min: m };
+    if (!since[k] && (!best || m > best.min)) best = { key: k, min: m };
     for (const [id, v] of Object.entries(days[k])) { const g = byId(id), key = g?.id || id; games.set(key, (games.get(key) || 0) + v); }
   }
   // discovered: no play before, and (nearly) all its time is in this log, which may be younger than the game
@@ -45,10 +46,12 @@ export function recap(days, period, { byId, done = {} }) {
     if (k < period) before.add(key);
     logged.set(key, (logged.get(key) || 0) + v);
   }
+  const first = Object.keys(days).filter((k) => dayTotal(days[k]) > 0).sort()[0] || '';
   const top = [...games].map(([id, min]) => ({ g: byId(id), min })).filter((x) => x.g).sort((a, b) => b.min - a.min);
   const tags = {};
   for (const { g, min } of top) { const t = g.tags.find((x) => !['Solo', 'Multijoueur', 'Coop', 'Action', 'Aventure'].includes(x)) || g.tags[0]; if (t) tags[t] = (tags[t] || 0) + min; }
   return {
+    from: first.startsWith(period + '-') && first > (period + '-01-01').slice(0, 10) ? first : null,
     total, days: keys.length, best, top, count: games.size, streak: streak(keys),
     fresh: top.filter(({ g }) => !before.has(g.id) && g.playtimeMin <= logged.get(g.id) * 1.1 + 5).map((x) => x.g),
     genres: Object.entries(tags).sort((a, b) => b[1] - a[1]),

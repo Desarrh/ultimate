@@ -9,14 +9,16 @@ mod meta;
 mod scan;
 mod sessions;
 mod socle;
+mod store;
 mod vdf;
 mod vigie;
 mod win;
 mod window;
 
 use futures::StreamExt;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, os::windows::process::CommandExt, path::PathBuf, sync::Mutex};
+use store::{load, save, Store};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -27,6 +29,11 @@ pub struct Game {
     pub name: String,
     pub steam_appid: Option<u32>,
     pub launch: String,
+    /// GOG: command line and working folder the store recorded for the exe
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_dir: Option<String>,
     pub install_path: Option<String>,
     pub playtime_min: u64,
     pub last_played: u64,
@@ -52,63 +59,53 @@ pub struct Game {
 
 pub struct AppState {
     lib: Mutex<Vec<Game>>,
-    memos: Mutex<HashMap<String, String>>,
     dir: PathBuf,
     busy: Mutex<bool>,
+    /// a scan was asked for while another one ran
+    again: std::sync::atomic::AtomicBool,
     ach_busy: Mutex<bool>,
     http: reqwest::Client,
+    user: Store<User>,
+    customs: Store<Vec<Custom>>,
+    memos: Store<HashMap<String, String>>,
     /// minutes this app measured per game
-    tracked: Mutex<HashMap<String, u64>>,
+    tracked: Store<HashMap<String, u64>>,
     /// achievement summary per game: [unlocked, total]
-    achsum: Mutex<HashMap<String, [usize; 2]>>,
+    achsum: Store<HashMap<String, [usize; 2]>>,
+    hltb: Store<HltbCache>,
 }
 
-/// Reads a JSON data file. An unreadable one (corrupted, or a field whose type changed) is put
-/// aside as `<name>.illisible-<time>` before falling back to the default: the next save would
-/// otherwise erase the user's data (collections, measured time, notes) for good.
-fn load<T: DeserializeOwned + Default>(p: &PathBuf) -> T {
-    let Ok(b) = fs::read(p) else { return T::default() };
-    match serde_json::from_slice(&b) {
-        Ok(v) => v,
-        Err(_) if b.iter().any(|c| !c.is_ascii_whitespace()) => {
-            let aside = p.with_extension(format!("illisible-{}", now()));
-            let _ = fs::rename(p, aside);
-            T::default()
-        }
-        Err(_) => T::default(),
-    }
-}
-
-/// Atomic write: temporary file flushed to disk, then renamed over the old one.
-fn save<T: Serialize>(p: &PathBuf, v: &T) {
-    use std::io::Write;
-    let Ok(b) = serde_json::to_vec(v) else { return };
-    let tmp = p.with_extension("tmp");
-    let ok = fs::File::create(&tmp).and_then(|mut f| { f.write_all(&b)?; f.sync_all() }).is_ok();
-    if ok {
-        let _ = fs::rename(tmp, p);
-    }
+fn save_lib(st: &AppState, l: &[Game]) {
+    let _ = save(&st.dir.join("library.json"), &l);
 }
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn open_target(t: &str) -> Result<(), String> {
-    let ext = PathBuf::from(t).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if t.contains("://") || ["lnk", "url", "bat"].contains(&ext.as_str()) {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", t])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+    start(t, None, None).map(|_| ())
+}
+
+/// Opens a link, a shortcut, or an exe with the command line and working folder its store recorded.
+/// Returns the process of an exe.
+fn start(t: &str, args: Option<&str>, work_dir: Option<&str>) -> Result<Option<u32>, String> {
+    let p = PathBuf::from(t);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let link = t.contains("://") || ["lnk", "url", "bat"].contains(&ext.as_str());
+    let mut cmd = if link {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", t]).creation_flags(CREATE_NO_WINDOW);
+        c
     } else {
-        let p = PathBuf::from(t);
-        let mut cmd = std::process::Command::new(&p);
-        if let Some(dir) = p.parent() {
-            cmd.current_dir(dir);
+        let mut c = std::process::Command::new(&p);
+        if let Some(dir) = work_dir.map(PathBuf::from).filter(|d| d.is_dir()).or_else(|| p.parent().map(PathBuf::from)) {
+            c.current_dir(dir);
         }
-        cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
+        if let Some(a) = args {
+            c.raw_arg(a);
+        }
+        c
+    };
+    cmd.spawn().map(|c| (!link).then(|| c.id())).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -135,17 +132,26 @@ fn keep_meta(g: &mut Game, o: &Game) {
 
 #[tauri::command]
 async fn refresh(app: AppHandle, force: Option<bool>) -> Result<usize, String> {
+    use std::sync::atomic::Ordering::SeqCst;
     let st = app.state::<AppState>();
     {
         let mut b = st.busy.lock().unwrap();
         if *b {
+            st.again.store(true, SeqCst); // what changed meanwhile is seen by another pass
             return Ok(0);
         }
         *b = true;
     }
-    let res = do_refresh(&app, force.unwrap_or(false)).await;
-    *st.busy.lock().unwrap() = false;
-    res
+    let mut force = force.unwrap_or(false);
+    loop {
+        let res = do_refresh(&app, force).await;
+        let mut b = st.busy.lock().unwrap();
+        if !st.again.swap(false, SeqCst) {
+            *b = false;
+            return res;
+        }
+        force = false;
+    }
 }
 
 async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
@@ -155,6 +161,13 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
         return Ok(st.lib.lock().unwrap().len());
     }
     let http = st.http.clone();
+    // the file was held by another program at startup: what it knows (names, art, last played) comes back now
+    let path = st.dir.join("library.json");
+    if store::unread(&path) {
+        if let Ok(l) = store::try_load(&path) {
+            *st.lib.lock().unwrap() = l;
+        }
+    }
     let mut scanned = tauri::async_runtime::spawn_blocking(scan::scan_all).await.map_err(|e| e.to_string())?;
     scanned.extend(custom_games(&st));
 
@@ -221,7 +234,7 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     // playtime outside Steam: Epic's own counter (if connected), else what this app measured
     let epic_pt = accounts::epic_playtime(&http).await.unwrap_or_default();
     {
-        let tracked = st.tracked.lock().unwrap();
+        let tracked = st.tracked.get();
         for g in scanned.iter_mut().filter(|g| g.source != "steam") {
             g.tracked_min = tracked.get(&g.id).copied().unwrap_or(0);
             let api = g.epic_app.as_ref().and_then(|a| epic_pt.get(a)).copied().unwrap_or(0);
@@ -230,7 +243,7 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     }
     window::scanned();
     *st.lib.lock().unwrap() = scanned.clone();
-    save(&st.dir.join("library.json"), &scanned);
+    save_lib(&st, &scanned);
     let _ = app.emit("library", &scanned);
     snapshot(&st);
     refresh_tray(app);
@@ -252,9 +265,13 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     }))
     .buffer_unordered(6);
     let mut found: HashMap<String, u32> = HashMap::new();
+    // games the network said nothing about: asked again next time, not taken for games without a page
+    let mut silent: std::collections::HashSet<String> = Default::default();
     while let Some((id, r)) = s.next().await {
-        if let Some(a) = r {
-            found.insert(id, a);
+        match r {
+            Ok(Some(a)) => { found.insert(id, a); }
+            Ok(None) => {}
+            Err(()) => { silent.insert(id); }
         }
     }
     drop(s);
@@ -274,11 +291,11 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
         v
     };
     let mut infos = HashMap::new();
-    let mut ok = true;
+    let mut missed: std::collections::HashSet<u32> = Default::default();
     for chunk in ids.chunks(100) {
         match meta::steam_batch(&http, chunk, &tags).await {
             Some(m) => infos.extend(m),
-            None => ok = false,
+            None => missed.extend(chunk),
         }
     }
     {
@@ -350,16 +367,20 @@ async fn do_refresh(app: &AppHandle, force: bool) -> Result<usize, String> {
     }
     drop(s);
 
-    if ok {
-        for g in st.lib.lock().unwrap().iter_mut() {
-            g.enriched = true;
-            g.meta_v = meta::META_V;
-        }
+    for g in st.lib.lock().unwrap().iter_mut().filter(|g| complete(g, &tags, &silent, &missed)) {
+        g.enriched = true;
+        g.meta_v = meta::META_V;
     }
     emit(app);
     let l = st.lib.lock().unwrap().clone();
-    save(&st.dir.join("library.json"), &l);
+    save_lib(&st, &l);
     Ok(n)
+}
+
+/// Did the store answer everything about this game? Offline, or with a list of genres that did not come,
+/// it is asked again at the next scan.
+fn complete(g: &Game, tags: &HashMap<u64, String>, silent: &std::collections::HashSet<String>, missed: &std::collections::HashSet<u32>) -> bool {
+    !silent.contains(&g.id) && g.steam_appid.is_none_or(|a| !tags.is_empty() && !missed.contains(&a))
 }
 
 /// Hand-added .exe games run as admin unless turned off (some games need it); GOG games
@@ -455,31 +476,48 @@ fn game_mode_on(app: &AppHandle) -> bool {
 /// `launch` again with `confirm`). A confirmed or first-seen fingerprint is saved.
 fn check_admin_exe(st: &AppState, g: &Game, confirm: bool) -> Result<(), String> {
     let now = exe_fingerprint(&g.launch);
-    if g.source == "pc" {
-        // hand-added (.exe, .bat, .lnk): fingerprint taken when the game was added
-        let mut list = customs(st);
-        let Some(c) = list.iter_mut().find(|c| c.id == g.id) else { return Ok(()) };
-        if c.fp.is_some() && c.fp != now && !confirm {
-            return Err("exe-changed".into());
-        }
-        if c.fp != now {
-            c.fp = now;
-            save(&st.dir.join("custom.json"), &list);
-        }
+    // hand-added (.exe, .bat, .lnk): fingerprint taken when the game was added; GOG (opt-in): the first time
+    // it is run as admin
+    let known = if g.source == "pc" {
+        let Some(c) = st.customs.get().into_iter().find(|c| c.id == g.id) else { return Ok(()) };
+        c.fp
     } else {
-        // GOG (opt-in): fingerprint taken the first time it is run as admin
-        let mut u = user(st);
-        let known = u.admin_fp.get(&g.id).cloned();
-        if known.is_some() && known != now && !confirm {
-            return Err("exe-changed".into());
+        st.user.get().admin_fp.get(&g.id).cloned()
+    };
+    if known == now {
+        return Ok(());
+    }
+    if known.is_some() && !confirm {
+        return Err("exe-changed".into());
+    }
+    if g.source == "pc" {
+        st.customs.edit(|l| l.iter_mut().filter(|c| c.id == g.id).for_each(|c| c.fp = now.clone()))
+    } else {
+        st.user.edit(|u| { match now { Some(f) => u.admin_fp.insert(g.id.clone(), f), None => u.admin_fp.remove(&g.id) }; })
+    }
+}
+
+/// Games starting right now, or that started an instant ago: a double click must not run two of them.
+struct Once(Mutex<Vec<(String, Option<std::time::Instant>)>>);
+impl Once {
+    fn begin(&self, id: &str) -> bool {
+        let mut v = self.0.lock().unwrap();
+        v.retain(|(_, t)| t.is_none_or(|t| t.elapsed().as_secs() < 4));
+        let free = !v.iter().any(|x| x.0 == id);
+        if free {
+            v.push((id.into(), None)); // no end yet: the UAC prompt may stay on screen
         }
-        if known != now {
-            match &now { Some(f) => u.admin_fp.insert(g.id.clone(), f.clone()), None => u.admin_fp.remove(&g.id) };
-            save(&user_path(st), &u);
+        free
+    }
+    fn end(&self, id: &str, ok: bool) {
+        let mut v = self.0.lock().unwrap();
+        v.retain(|x| x.0 != id);
+        if ok {
+            v.push((id.into(), Some(std::time::Instant::now())));
         }
     }
-    Ok(())
 }
+static LAUNCHES: Once = Once(Mutex::new(vec![]));
 
 #[tauri::command]
 async fn launch(app: AppHandle, id: String, confirm: Option<bool>) -> Result<(), String> {
@@ -492,13 +530,24 @@ async fn play(app: AppHandle, id: String, confirm: bool) -> Result<(), String> {
     if !vigie::allowed(std::path::Path::new(&g.launch)) {
         return Err("Mode test : lancement bloqué hors du bac à sable".into());
     }
+    if !LAUNCHES.begin(&id) {
+        return Ok(());
+    }
+    let r = play_now(&app, g, confirm).await;
+    LAUNCHES.end(&id, r.is_ok());
+    r
+}
+
+async fn play_now(app: &AppHandle, g: Game, confirm: bool) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let id = g.id.clone();
     let admin = wants_admin(&user(&st), &g);
     if admin {
         check_admin_exe(&st, &g, confirm)?;
     }
-    let target = g.launch.clone();
+    let (target, args, dir) = (g.launch.clone(), g.args.clone(), g.work_dir.clone());
     // off the main thread: the UAC prompt blocks ShellExecuteEx until it is answered
-    tauri::async_runtime::spawn_blocking(move || if admin { win::run_as_admin(&target) } else { open_target(&target) })
+    let pid = tauri::async_runtime::spawn_blocking(move || if admin { win::run_as_admin(&target, args.as_deref(), dir.as_deref()) } else { start(&target, args.as_deref(), dir.as_deref()) })
         .await
         .map_err(|e| e.to_string())??;
     let Some(dir) = g.install_path.filter(|_| g.installed) else { return Ok(()) };
@@ -511,13 +560,14 @@ async fn play(app: AppHandle, id: String, confirm: bool) -> Result<(), String> {
     let session = sessions::Session {
         id,
         dir: Some(sessions::folder(&dir)),
+        pids: pid.into_iter().collect(),
         exe: (g.source == "pc").then_some(exe),
         count: g.source != "steam", // Steam counts its own time
         game_mode,
         ..Default::default()
     };
     if sessions::launched(session, !g.launch.contains("://")) && game_mode && GAME_SESSIONS.start() {
-        vigie_bg(&app, vec!["--avant-jeu".into()], 45);
+        vigie_bg(app, vec!["--avant-jeu".into()], 45);
     }
     Ok(())
 }
@@ -626,7 +676,7 @@ async fn hw_info(app: AppHandle) -> hw::Hw {
     let cached: hw::Hw = load(&path);
     if cached.width == 0 {
         let h = tauri::async_runtime::spawn_blocking(hw::detect).await.unwrap_or_default();
-        save(&path, &h);
+        let _ = save(&path, &h);
         return h;
     }
     let app2 = app.clone();
@@ -634,7 +684,7 @@ async fn hw_info(app: AppHandle) -> hw::Hw {
     std::thread::spawn(move || {
         let h = hw::detect();
         if h != old && h.width > 0 {
-            save(&path, &h);
+            let _ = save(&path, &h);
             let _ = app2.emit("hw", &h);
         }
     });
@@ -727,8 +777,7 @@ fn accounts_status() -> Accounts {
 async fn set_steam_key(app: AppHandle, key: String) -> Result<(), String> {
     let key = key.trim().to_string();
     if key.is_empty() {
-        accounts::set_secret("steam_key", "");
-        return Ok(());
+        return accounts::set_secret("steam_key", "");
     }
     if key.len() != 32 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Une clé Steam fait 32 caractères (chiffres et lettres A-F).".into());
@@ -736,8 +785,7 @@ async fn set_steam_key(app: AppHandle, key: String) -> Result<(), String> {
     let sid = scan::steam_id().ok_or("Compte Steam local introuvable")?;
     let http = app.state::<AppState>().http.clone();
     accounts::steam_owned(&http, &key, sid).await.ok_or("Steam refuse cette clé, ou ton profil est privé.")?;
-    accounts::set_secret("steam_key", &key);
-    Ok(())
+    accounts::set_secret("steam_key", &key)
 }
 
 #[tauri::command]
@@ -752,17 +800,17 @@ async fn epic_connect(app: AppHandle, code: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn epic_disconnect() {
-    accounts::epic_disconnect();
+fn epic_disconnect() -> Result<(), String> {
+    accounts::epic_disconnect()
 }
 
 #[tauri::command]
 fn get_achsum(st: State<AppState>) -> HashMap<String, [usize; 2]> {
-    st.achsum.lock().unwrap().clone()
+    st.achsum.get()
 }
 
 async fn game_achievements(http: &reqwest::Client, g: &Game) -> accounts::AchList {
-    let none = |n: &str| accounts::AchList { unlocked: 0, total: 0, list: vec![], note: Some(n.into()) };
+    let none = |n: &str| accounts::AchList::none(n);
     if let Some(ns) = g.epic_ns.as_ref().filter(|_| g.source == "epic") {
         return accounts::epic_achievements(http, ns).await;
     }
@@ -775,27 +823,24 @@ async fn game_achievements(http: &reqwest::Client, g: &Game) -> accounts::AchLis
     }
 }
 
-/// Records a game's achievement summary. Returns true if it changed.
-fn put_sum(app: &AppHandle, id: &str, l: &accounts::AchList) -> bool {
-    if l.total == 0 {
-        return false;
-    }
-    let st = app.state::<AppState>();
-    let mut m = st.achsum.lock().unwrap();
-    m.insert(id.to_string(), [l.unlocked, l.total]) != Some([l.unlocked, l.total])
+/// Is this answer worth keeping over the summary already known? Not when the player's part did not come.
+fn better_sum(old: Option<&[usize; 2]>, l: &accounts::AchList) -> bool {
+    l.ok && l.total > 0 && old != Some(&[l.unlocked, l.total])
 }
 
-/// Saves and tells the interface (once per batch, not once per game).
-fn flush_sums(app: &AppHandle) {
+/// Saves the new summaries and tells the interface (once per batch, not once per game).
+fn put_sums(app: &AppHandle, new: &mut HashMap<String, [usize; 2]>) {
+    if new.is_empty() {
+        return;
+    }
     let st = app.state::<AppState>();
-    let m = st.achsum.lock().unwrap().clone();
-    save(&st.dir.join("achsum.json"), &m);
-    let _ = app.emit("achsum", &m);
+    let _ = st.achsum.edit(|m| m.extend(new.drain()));
+    let _ = app.emit("achsum", &st.achsum.get());
 }
 
 fn store_sum(app: &AppHandle, id: &str, l: &accounts::AchList) {
-    if put_sum(app, id, l) {
-        flush_sums(app);
+    if app.state::<AppState>().achsum.read(|m| better_sum(m.get(id), l)) {
+        put_sums(app, &mut HashMap::from([(id.to_string(), [l.unlocked, l.total])]));
     }
 }
 
@@ -835,20 +880,17 @@ async fn sync_achievements(app: AppHandle) -> Result<(), String> {
     }))
     .buffer_unordered(4);
     // only changed summaries count, and the interface hears about them in batches
-    let (mut pending, mut last) = (0usize, std::time::Instant::now());
+    let (mut new, mut last) = (HashMap::new(), std::time::Instant::now());
     while let Some((id, l)) = s.next().await {
-        if put_sum(&app, &id, &l) {
-            pending += 1;
+        if st.achsum.read(|m| better_sum(m.get(&id), &l)) {
+            new.insert(id, [l.unlocked, l.total]);
         }
-        if pending > 0 && (pending >= 40 || last.elapsed() > std::time::Duration::from_secs(4)) {
-            flush_sums(&app);
-            pending = 0;
+        if new.len() >= 40 || last.elapsed() > std::time::Duration::from_secs(4) {
+            put_sums(&app, &mut new);
             last = std::time::Instant::now();
         }
     }
-    if pending > 0 {
-        flush_sums(&app);
-    }
+    put_sums(&app, &mut new);
     *st.ach_busy.lock().unwrap() = false;
     Ok(())
 }
@@ -859,13 +901,27 @@ fn open_folder(st: State<AppState>, id: String) -> Result<(), String> {
     std::process::Command::new("explorer").arg(p).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// A link from the web (news, offers, sources): web pages only.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    let ok = ["https://", "steam://", "com.epicgames.launcher://", "goggalaxy://"].iter().any(|p| url.starts_with(p));
-    if !ok {
+    if !url.starts_with("https://") {
         return Err("Lien refusé".into());
     }
     open_target(&url)
+}
+
+/// What the interface itself asks the stores for: these links and no other.
+#[tauri::command]
+fn open_store(url: String) -> Result<(), String> {
+    if !store_link(&url) {
+        return Err("Lien refusé".into());
+    }
+    open_target(&url)
+}
+fn store_link(url: &str) -> bool {
+    ["steam://nav/downloads", "com.epicgames.launcher://store/library"].contains(&url)
+        || ["steam://install/", "steam://validate/", "steam://uninstall/", "steam://nav/games/details/"].iter()
+            .filter_map(|p| url.strip_prefix(p)).any(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[tauri::command]
@@ -881,41 +937,38 @@ async fn free_games(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn get_memos(st: State<AppState>) -> HashMap<String, String> {
-    st.memos.lock().unwrap().clone()
+fn get_memos(st: State<AppState>) -> Result<HashMap<String, String>, String> {
+    st.memos.ready()
 }
 
 #[tauri::command]
-fn set_memo(st: State<AppState>, id: String, text: String) {
-    let mut m = st.memos.lock().unwrap();
-    if text.trim().is_empty() {
-        m.remove(&id);
-    } else {
-        m.insert(id, text);
-    }
-    save(&st.dir.join("memos.json"), &*m);
+fn set_memo(st: State<AppState>, id: String, text: String) -> Result<(), String> {
+    st.memos.edit(|m| { if text.trim().is_empty() { m.remove(&id) } else { m.insert(id, text) }; })
 }
 
+/// Replaces the background picture; empty: none. The old one only goes once the new one is written.
 #[tauri::command]
 fn set_wallpaper(st: State<AppState>, data_url: String) -> Result<(), String> {
+    wallpaper(&st.dir, &data_url)
+}
+fn wallpaper(dir: &std::path::Path, data_url: &str) -> Result<(), String> {
     use base64::Engine;
-    let _ = fs::remove_file(st.dir.join("wallpaper.txt"));
-    for e in fs::read_dir(&st.dir).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with("wallpaper") {
-            let _ = fs::remove_file(e.path());
+    let old: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("wallpaper")).map(|e| e.path()).collect();
+    if !data_url.is_empty() {
+        let (head, data) = data_url.split_once(',').ok_or("Image invalide")?;
+        if !head.starts_with("data:image/") {
+            return Err("Ce fichier n'est pas une image.".into());
         }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+        // the page turns the other formats into one of these two
+        image::load_from_memory(&bytes).map_err(|_| "Image illisible")?;
+        let mut t = now();
+        while dir.join(format!("wallpaper-{t}.jpg")).exists() { t += 1; }
+        fs::write(dir.join(format!("wallpaper-{t}.jpg")), bytes).map_err(|e| e.to_string())?;
     }
-    if data_url.is_empty() {
-        return Ok(());
+    for p in old {
+        let _ = fs::remove_file(p);
     }
-    let p = st.dir.join(format!("wallpaper-{}.jpg", now()));
-    let (head, data) = data_url.split_once(',').ok_or("Image invalide")?;
-    if !head.starts_with("data:image/") {
-        return Err("Ce fichier n'est pas une image.".into());
-    }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
-    image::load_from_memory(&bytes).map_err(|_| "Format d'image non pris en charge (JPG, PNG, WebP…)".to_string())?;
-    fs::write(&p, bytes).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1016,34 +1069,34 @@ impl Default for User {
     }
 }
 
-fn user_path(st: &AppState) -> PathBuf {
-    st.dir.join("user.json")
-}
 fn user(st: &AppState) -> User {
-    load(&user_path(st))
+    st.user.get()
 }
 
 #[tauri::command]
-fn get_user(st: State<AppState>) -> User {
-    let mut u = user(&st);
+fn get_user(st: State<AppState>) -> Result<User, String> {
+    let mut u = st.user.ready()?;
     u.autostart = autostart_on();
-    u
+    Ok(u)
 }
 
 #[tauri::command]
 fn set_user(app: AppHandle, st: State<AppState>, mut u: User) -> Result<(), String> {
-    let old = user(&st);
-    u.seen_free = old.seen_free;
-    u.seen_deals = old.seen_deals;
-    u.admin_fp = old.admin_fp; // kept on the Rust side only
     accounts::FR.store(u.lang == "fr", std::sync::atomic::Ordering::Relaxed);
-    save(&user_path(&st), &u);
-    if u.lang != old.lang {
+    let (lang, autostart) = (u.lang.clone(), u.autostart);
+    let old = st.user.edit(|cur| {
+        // kept on the Rust side only
+        u.seen_free = std::mem::take(&mut cur.seen_free);
+        u.seen_deals = std::mem::take(&mut cur.seen_deals);
+        u.admin_fp = std::mem::take(&mut cur.admin_fp);
+        std::mem::replace(cur, u).lang
+    })?;
+    if lang != old {
         refresh_tray(&app);
     }
     // the registry is only touched when the choice changes; a failure there loses nothing else
-    if u.autostart != autostart_on() {
-        set_autostart(u.autostart)?;
+    if autostart != autostart_on() {
+        set_autostart(autostart)?;
     }
     Ok(())
 }
@@ -1085,12 +1138,46 @@ fn snapshot(st: &AppState) {
         let k = h.keys().next().cloned().unwrap();
         h.remove(&k);
     }
-    save(&p, &h);
+    let _ = save(&p, &h);
 }
 
 #[tauri::command]
-fn get_activity(st: State<AppState>) -> activity::Days {
-    activity::days(&st.dir)
+fn get_activity(st: State<AppState>) -> activity::Log {
+    activity::log(&st.dir)
+}
+
+/// Steam's own counters, read again from its local file while Ultimate sits near the clock: an evening
+/// played without it keeps its own day.
+async fn watch_counters(app: AppHandle) {
+    let mut stamp = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
+        let st = app.state::<AppState>();
+        if vigie::sandbox().is_some() || *st.busy.lock().unwrap() {
+            continue;
+        }
+        let Ok(Some((t, times))) = tauri::async_runtime::spawn_blocking(move || scan::steam_counters(stamp)).await else { continue };
+        stamp = Some(t);
+        let l = {
+            let mut lib = st.lib.lock().unwrap();
+            let mut changed = false;
+            for g in lib.iter_mut().filter(|g| g.source == "steam") {
+                if let Some(&(min, last)) = g.steam_appid.and_then(|a| times.get(&a)) {
+                    if min > g.playtime_min || last > g.last_played {
+                        g.playtime_min = g.playtime_min.max(min);
+                        g.last_played = g.last_played.max(last);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed { continue }
+            lib.clone()
+        };
+        save_lib(&st, &l);
+        let _ = app.emit("library", &l);
+        snapshot(&st);
+        refresh_tray(&app);
+    }
 }
 
 // ---------- Steam social & store ----------
@@ -1156,7 +1243,7 @@ fn backup_dir(st: &AppState) -> PathBuf {
     })
 }
 
-async fn backup_game(app: &AppHandle, g: &Game) -> Result<(u64, PathBuf), String> {
+async fn backup_game(app: &AppHandle, g: &Game) -> Result<saves::Saved, String> {
     let st = app.state::<AppState>();
     let m = saves::manifest(&st.http.clone(), &st.dir).await?;
     let dest = backup_dir(&st);
@@ -1167,8 +1254,7 @@ async fn backup_game(app: &AppHandle, g: &Game) -> Result<(u64, PathBuf), String
 #[tauri::command]
 async fn backup_save(app: AppHandle, id: String) -> Result<String, String> {
     let g = app.state::<AppState>().lib.lock().unwrap().iter().find(|g| g.id == id).cloned().ok_or("Jeu introuvable")?;
-    let (n, p) = backup_game(&app, &g).await?;
-    Ok(format!("{n} → {}", p.display()))
+    Ok(backup_game(&app, &g).await?.text())
 }
 
 #[tauri::command]
@@ -1194,8 +1280,17 @@ fn keep_last<T>(v: &mut Vec<T>, n: usize) {
     }
 }
 
+/// Waits for the end of the game: no network, no notification meanwhile. Also a game Ultimate does not follow,
+/// or anything else Windows sees in full screen.
+async fn quiet() {
+    while sessions::any() || win::full_screen() {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
 async fn watch_deals(app: AppHandle) {
     loop {
+        quiet().await;
         let st = app.state::<AppState>();
         let mut u = user(&st);
         if u.notify {
@@ -1228,6 +1323,7 @@ async fn watch_deals(app: AppHandle) {
                     }
                 }
             }
+            quiet().await; // a game may have started meanwhile
             if !new_free.is_empty() {
                 notify(&app, if u.lang == "fr" { "Jeux gratuits" } else { "Free games" }, &new_free.join(", "));
             }
@@ -1246,10 +1342,7 @@ async fn watch_deals(app: AppHandle) {
             // keep the most recent ones (the oldest are at the front)
             keep_last(&mut u.seen_free, 500);
             keep_last(&mut u.seen_deals, 1000);
-            let mut cur = user(&st);
-            cur.seen_free = u.seen_free;
-            cur.seen_deals = u.seen_deals;
-            save(&user_path(&st), &cur);
+            let _ = st.user.edit(|cur| { cur.seen_free = u.seen_free; cur.seen_deals = u.seen_deals; });
         }
         tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
     }
@@ -1277,23 +1370,43 @@ fn exe_fingerprint(path: &str) -> Option<String> {
 }
 
 fn customs(st: &AppState) -> Vec<Custom> {
-    load(&st.dir.join("custom.json"))
+    st.customs.get()
 }
 
+fn custom_game(c: Custom) -> Game {
+    let p = PathBuf::from(&c.exe);
+    Game {
+        id: c.id,
+        source: "pc".into(),
+        name: c.name,
+        steam_appid: c.steam_appid,
+        install_path: p.parent().map(|p| p.to_string_lossy().to_string()),
+        installed: p.exists(),
+        launch: c.exe,
+        ..Default::default()
+    }
+}
 fn custom_games(st: &AppState) -> Vec<Game> {
-    customs(st).into_iter().map(|c| {
-        let dir = PathBuf::from(&c.exe).parent().map(|p| p.to_string_lossy().to_string());
-        Game {
-            id: c.id,
-            source: "pc".into(),
-            name: c.name,
-            steam_appid: c.steam_appid,
-            launch: c.exe.clone(),
-            install_path: dir,
-            installed: PathBuf::from(&c.exe).exists(),
-            ..Default::default()
+    customs(st).into_iter().map(custom_game).collect()
+}
+
+/// A game added or changed by hand shows at once, even during a scan; its art comes with the next one.
+fn show_custom(app: &AppHandle, c: Custom) {
+    let st = app.state::<AppState>();
+    let mut g = custom_game(c);
+    let l = {
+        let mut lib = st.lib.lock().unwrap();
+        g.tracked_min = st.tracked.read(|t| t.get(&g.id).copied().unwrap_or(0));
+        g.playtime_min = g.tracked_min;
+        match lib.iter_mut().find(|x| x.id == g.id) {
+            // what it shows (art, genres) stays until the store answers about the new name
+            Some(old) => *old = Game { name: g.name, launch: g.launch, install_path: g.install_path, installed: g.installed, enriched: old.enriched && old.steam_appid == g.steam_appid, steam_appid: g.steam_appid, ..old.clone() },
+            None => lib.push(g),
         }
-    }).collect()
+        lib.clone()
+    };
+    save_lib(&st, &l);
+    let _ = app.emit("library", &l);
 }
 
 /// Nice default name from the file: "D:\Games\Hollow Knight\hollow_knight.exe" -> "Hollow Knight".
@@ -1329,26 +1442,43 @@ async fn add_custom(app: AppHandle) -> Result<Option<String>, String> {
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let exe = path.to_string_lossy().to_string();
     let st = app.state::<AppState>();
-    let mut list = customs(&st);
-    if let Some(c) = list.iter().find(|c| c.exe.eq_ignore_ascii_case(&exe)) {
-        return Ok(Some(c.id.clone()));
+    if let Some(c) = st.customs.ready()?.into_iter().find(|c| c.exe.eq_ignore_ascii_case(&exe)) {
+        return Ok(Some(c.id));
     }
     let name = guess_name(&exe);
-    let appid = meta::search_steam(&st.http.clone(), &name).await;
+    let appid = meta::search_steam(&st.http.clone(), &name).await.ok().flatten();
     let id = format!("pc:{:x}", exe.to_lowercase().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
     let fp = exe_fingerprint(&exe);
-    list.push(Custom { id: id.clone(), name, exe, steam_appid: appid, fp });
-    save(&st.dir.join("custom.json"), &list);
+    let c = Custom { id: id.clone(), name, exe, steam_appid: appid, fp };
+    st.customs.edit(|l| l.push(c.clone()))?;
+    show_custom(&app, c);
     Ok(Some(id))
 }
 
+/// The exe of a hand-added game moved: picks it again. Its time, notes and memo stay. None: cancelled.
 #[tauri::command]
-fn update_custom(st: State<AppState>, id: String, name: String, steam_appid: Option<u32>) -> Result<(), String> {
-    let mut list = customs(&st);
-    let c = list.iter_mut().find(|c| c.id == id).ok_or("Jeu introuvable")?;
-    c.name = name.trim().to_string();
-    c.steam_appid = steam_appid;
-    save(&st.dir.join("custom.json"), &list);
+async fn move_custom(app: AppHandle, id: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let st = app.state::<AppState>();
+    let old = st.customs.ready()?.into_iter().find(|c| c.id == id).ok_or("Jeu introuvable")?;
+    let (title, filter) = if accounts::fr() { (format!("Où est {} ?", old.name), "Jeux et raccourcis") } else { (format!("Where is {}?", old.name), "Games and shortcuts") };
+    let picked = app.dialog().file().set_title(title).add_filter(filter, &["exe", "lnk", "url", "bat"]).blocking_pick_file();
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let exe = path.to_string_lossy().to_string();
+    let c = Custom { fp: exe_fingerprint(&exe), exe: exe.clone(), ..old };
+    st.customs.edit(|l| l.iter_mut().filter(|x| x.id == id).for_each(|x| *x = c.clone()))?;
+    show_custom(&app, c);
+    Ok(Some(exe))
+}
+
+#[tauri::command]
+fn update_custom(app: AppHandle, st: State<AppState>, id: String, name: String, steam_appid: Option<u32>) -> Result<(), String> {
+    let c = st.customs.edit(|l| l.iter_mut().find(|c| c.id == id).map(|c| {
+        c.name = name.trim().to_string();
+        c.steam_appid = steam_appid;
+        c.clone()
+    }))?.ok_or("Jeu introuvable")?;
+    show_custom(&app, c);
     // force fresh metadata for this one
     if let Some(g) = st.lib.lock().unwrap().iter_mut().find(|g| g.id == id) {
         g.enriched = false;
@@ -1358,10 +1488,10 @@ fn update_custom(st: State<AppState>, id: String, name: String, steam_appid: Opt
 }
 
 #[tauri::command]
-fn remove_custom(st: State<AppState>, id: String) {
-    let list: Vec<Custom> = customs(&st).into_iter().filter(|c| c.id != id).collect();
-    save(&st.dir.join("custom.json"), &list);
+fn remove_custom(st: State<AppState>, id: String) -> Result<(), String> {
+    st.customs.edit(|l| l.retain(|c| c.id != id))?;
     st.lib.lock().unwrap().retain(|g| g.id != id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1376,15 +1506,13 @@ type HltbCache = HashMap<String, Option<meta::Hltb>>;
 
 #[tauri::command]
 fn get_hltb(st: State<AppState>) -> HltbCache {
-    load(&st.dir.join("hltb.json"))
+    st.hltb.get()
 }
 
 #[tauri::command]
 async fn hltb(app: AppHandle, id: String) -> Result<Option<meta::Hltb>, String> {
-    static WRITE: Mutex<()> = Mutex::new(());
     let st = app.state::<AppState>();
-    let p = st.dir.join("hltb.json");
-    if let Some(v) = load::<HltbCache>(&p).remove(&id) {
+    if let Some(v) = st.hltb.read(|c| c.get(&id).cloned()) {
         return Ok(v);
     }
     if vigie::sandbox().is_some() {
@@ -1392,10 +1520,7 @@ async fn hltb(app: AppHandle, id: String) -> Result<Option<meta::Hltb>, String> 
     }
     let name = st.lib.lock().unwrap().iter().find(|g| g.id == id).map(|g| g.name.clone()).ok_or("Jeu introuvable")?;
     let r = meta::hltb(&st.http.clone(), &name).await?;
-    let _g = WRITE.lock().unwrap();
-    let mut cache: HltbCache = load(&p); // read again: another answer may have been written meanwhile
-    cache.insert(id, r.clone());
-    save(&p, &cache);
+    let _ = st.hltb.edit(|c| { c.insert(id, r.clone()); });
     Ok(r)
 }
 
@@ -1420,7 +1545,7 @@ async fn watch_hltb(app: AppHandle) {
         }
         let next = {
             let st = app.state::<AppState>();
-            let (u, known) = (user(&st), load::<HltbCache>(&st.dir.join("hltb.json")));
+            let (u, known) = (user(&st), st.hltb.get());
             let lib = st.lib.lock().unwrap();
             hltb_next(&u, &lib, &known)
         };
@@ -1437,7 +1562,10 @@ async fn watch_hltb(app: AppHandle) {
 // ---------- self-update ----------
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UpdateInfo {
+    /// no installer behind this exe: the new version is downloaded by hand
+    portable: bool,
     version: String,
     current: String,
     notes: Option<String>,
@@ -1455,14 +1583,22 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
     let Some(url) = update_url(&app.state::<AppState>()) else { return Ok(None) };
     let up = app.updater_builder().endpoints(vec![url.parse::<tauri::Url>().map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
     match up.check().await.map_err(|e| e.to_string())? {
-        Some(u) => Ok(Some(UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() })),
+        Some(u) => Ok(Some(UpdateInfo { portable: portable(), version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() })),
         None => Ok(None),
     }
+}
+
+/// The installer would leave a portable exe as it is, and put a second Ultimate next to it.
+fn portable() -> bool {
+    tauri::utils::platform::bundle_type().is_none()
 }
 
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
+    if portable() {
+        return open_target("https://github.com/Desarrh/ultimate/releases/latest");
+    }
     if sessions::any() {
         return Err("Une partie est en cours : la mise à jour attendra qu'elle soit finie".into());
     }
@@ -1729,22 +1865,23 @@ pub fn run() {
             let dir = match test_data_dir() { Some(d) => d, None => app.path().app_data_dir()? };
             fs::create_dir_all(&dir)?;
             let lib: Vec<Game> = load(&dir.join("library.json"));
-            let memos: HashMap<String, String> = load(&dir.join("memos.json"));
-            let tracked: HashMap<String, u64> = load(&dir.join("tracked.json"));
-            let achsum: HashMap<String, [usize; 2]> = load(&dir.join("achsum.json"));
             app.manage(AppState {
                 lib: Mutex::new(lib),
-                memos: Mutex::new(memos),
+                user: Store::new(&dir, "user.json"),
+                customs: Store::new(&dir, "custom.json"),
+                memos: Store::new(&dir, "memos.json"),
+                tracked: Store::new(&dir, "tracked.json"),
+                achsum: Store::new(&dir, "achsum.json"),
+                hltb: Store::new(&dir, "hltb.json"),
                 dir,
                 busy: Mutex::new(false),
+                again: Default::default(),
                 ach_busy: Mutex::new(false),
                 http: meta::client(),
-                tracked: Mutex::new(tracked),
-                achsum: Mutex::new(achsum),
             });
             socle::watch(app.handle().clone());
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-            let fr = load::<User>(&app.state::<AppState>().dir.join("user.json")).lang == "fr";
+            let fr = user(&app.state::<AppState>()).lang == "fr";
             accounts::FR.store(fr, std::sync::atomic::Ordering::Relaxed);
             let menu = tray_menu(app.handle(), fr)?;
             TrayIconBuilder::with_id("main")
@@ -1782,10 +1919,11 @@ pub fn run() {
             }
             tauri::async_runtime::spawn(watch_deals(app.handle().clone()));
             tauri::async_runtime::spawn(watch_hltb(app.handle().clone()));
+            tauri::async_runtime::spawn(watch_counters(app.handle().clone()));
             sessions::watch(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_activity, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, remove_custom, steam_search, hltb, get_hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, window::boot_info, test_mode, hw_info, game_settings, apply_settings, restore_settings, socle::socle_read, socle::socle_backup])
+        .invoke_handler(tauri::generate_handler![get_cached, refresh, launch, open_folder, open_url, open_store, news, free_games, get_memos, set_memo, accounts_status, set_steam_key, epic_login, epic_connect, epic_disconnect, get_achsum, achievements, sync_achievements, set_wallpaper, get_wallpaper, image_accent, get_user, set_user, get_activity, friends, wishlist, steam_free_games, gog_free_games, screenshots, open_path, backup_save, open_backups, add_custom, update_custom, move_custom, remove_custom, steam_search, hltb, get_hltb, check_update, install_update, app_version, vigie_status, dev_state, dev_kill, game_memory, game_mode_end, take_cli, show_window, window::boot_info, test_mode, hw_info, game_settings, apply_settings, restore_settings, socle::socle_read, socle::socle_backup])
         .build(ctx)
         .expect("erreur au lancement")
         .run(|_, e| {
@@ -1885,20 +2023,61 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_data_is_put_aside_not_erased() {
-        let dir = std::env::temp_dir().join(format!("ultimate-load-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("user.json");
-        std::fs::write(&p, b"{\"favorites\": 3").unwrap(); // truncated
-        let u: super::User = super::load(&p);
-        assert!(u.favorites.is_empty());
-        assert!(!p.exists());
-        let aside: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-        assert!(aside.iter().any(|n| n.starts_with("user.illisible-")), "{aside:?}");
-        super::save(&p, &u);
-        assert!(super::load::<super::User>(&p).close_to_tray);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_double_click_starts_one_game() {
+        let o = super::Once(super::Mutex::new(vec![]));
+        assert!(o.begin("pc:1") && !o.begin("pc:1"), "the UAC prompt is still there");
+        assert!(o.begin("pc:2"), "another game");
+        o.end("pc:1", true);
+        assert!(!o.begin("pc:1"), "started an instant ago");
+        o.end("pc:2", false);
+        assert!(o.begin("pc:2"), "refused: may be asked again");
+    }
+
+    #[test]
+    fn a_missing_answer_never_erases_achievements() {
+        let l = |ok, unlocked, total| super::accounts::AchList { ok, unlocked, total, list: vec![], note: None };
+        assert!(!super::better_sum(Some(&[18, 30]), &l(false, 0, 30)), "the player's part did not come");
+        assert!(super::better_sum(Some(&[18, 30]), &l(true, 19, 30)));
+        assert!(!super::better_sum(Some(&[18, 30]), &l(true, 18, 30)));
+        assert!(super::better_sum(None, &l(true, 0, 30)) && !super::better_sum(None, &l(true, 0, 0)));
+    }
+
+    #[test]
+    fn a_game_the_network_ignored_is_asked_again() {
+        let g = |id: &str, a| super::Game { id: id.into(), steam_appid: a, ..Default::default() };
+        let tags = super::HashMap::from([(1u64, "rpg".to_string())]);
+        let (silent, missed) = (["epic:off".to_string()].into(), [7u32].into());
+        assert!(!super::complete(&g("epic:off", None), &tags, &silent, &missed), "offline");
+        assert!(super::complete(&g("epic:none", None), &tags, &silent, &missed), "asked, not on Steam");
+        assert!(super::complete(&g("steam:5", Some(5)), &tags, &silent, &missed));
+        assert!(!super::complete(&g("steam:7", Some(7)), &tags, &silent, &missed), "its batch failed");
+        assert!(!super::complete(&g("steam:5", Some(5)), &Default::default(), &silent, &missed), "no list of genres");
+    }
+
+    #[test]
+    fn links_from_the_web_never_reach_a_store() {
+        for u in ["steam://nav/downloads", "steam://uninstall/620", "com.epicgames.launcher://store/library"] { assert!(super::store_link(u), "{u}"); }
+        for u in ["steam://run/620//-evil", "steam://uninstall/", "steam://uninstall/6 20", "goggalaxy://x", "https://x", "file:///c:/x.exe"] { assert!(!super::store_link(u), "{u}"); }
+        assert!(super::open_url("steam://uninstall/620".into()).is_err());
+    }
+
+    #[test]
+    fn a_refused_wallpaper_leaves_the_old_one() {
+        let d = std::env::temp_dir().join(format!("ultimate-wp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("wallpaper-1.jpg"), b"old").unwrap();
+        let n = || std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+        assert!(super::wallpaper(&d, "data:image/webp;base64,UklGRg==").is_err());
+        assert_eq!(n(), ["wallpaper-1.jpg"]);
+        let mut png = vec![];
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        use base64::Engine;
+        super::wallpaper(&d, &format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))).unwrap();
+        assert!(n().len() == 1 && n()[0] != "wallpaper-1.jpg");
+        super::wallpaper(&d, "").unwrap();
+        assert!(n().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

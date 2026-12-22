@@ -62,7 +62,7 @@ const EN = {
   'Fermer pendant une partie': 'Close while playing', 'Garder en fond': 'Keep in background', 'Thème partagé': 'Shared theme', 'Mode jeu': 'Game mode',
   'Alerte serveurs de dev': 'Dev server alert', Introuvable: 'Not found', Automatiques: 'Automatic', Supprimer: 'Delete', 'Aucun jeu': 'No games', Récents: 'Recent',
   Complétion: 'Completion', Taille: 'Size', 'MISE À JOUR': 'UPDATE', 'Tout →': 'All →', 'Lire ↗': 'Read ↗', Aucune: 'None', 'Steam seulement': 'Steam only',
-  '2 SEMAINES': '2 WEEKS', 'Clé Steam requise': 'Steam key required', 'Connecte Epic': 'Connect Epic', 'Profil Steam privé': 'Private Steam profile', 'Fiche Steam': 'Steam page',
+  '2 SEMAINES': '2 WEEKS', 'Clé Steam requise': 'Steam key required', 'Steam ne répond pas': 'Steam does not answer', 'Epic ne répond pas': 'Epic does not answer', 'Image illisible': 'Unreadable image', 'Connecte Epic': 'Connect Epic', 'Profil Steam privé': 'Private Steam profile', 'Fiche Steam': 'Steam page',
   // toasts & backend messages
   Ajouté: 'Added', Créée: 'Created', 'Sauvegarde…': 'Backing up…', 'Installation…': 'Installing…', Affiché: 'Shown', Masqué: 'Hidden',
   'Ajouté aux favoris': 'Added to favorites', 'Retiré des favoris': 'Removed from favorites', 'Steam relié': 'Steam connected', 'Manette détectée': 'Controller detected',
@@ -88,7 +88,7 @@ const EN = {
   'Liste de souhaits inaccessible': "Can't load your wishlist", "Aucune sauvegarde d'Ultimate": 'No Ultimate backup found', 'Jeu non pris en charge': 'Game not supported',
   'Dossier introuvable': 'Folder not found', 'Compte Steam local introuvable': 'No Steam account found on this PC', 'Compte Steam introuvable': 'No Steam account found on this PC',
   'Dossier inconnu': 'Unknown folder', 'Lien refusé': 'Link blocked', 'Image invalide': 'Invalid image', "Ce fichier n'est pas une image.": "That file isn't an image.",
-  "Format d'image non pris en charge (JPG, PNG, WebP…)": 'Unsupported image format (use JPG, PNG, WebP…)', 'Fichier introuvable': 'File not found',
+  'Fichier introuvable': 'File not found',
   "Une partie est en cours : la mise à jour attendra qu'elle soit finie": "A game is running: update once you're done playing",
   'Aucune source de mise à jour configurée': 'No update source set up', 'HowLongToBeat : trop de recherches, réessaie dans une minute': 'HowLongToBeat: too many searches, try again in a minute',
 };

@@ -11,6 +11,10 @@ assert.deepEqual(r.genres, [['Tir', 245], ['RPG', 30]]); assert.deepEqual(r.done
 assert.equal(recap(days, '2026', { byId: (id) => lib[id] }).total, 390);
 assert.equal(recap(days, '2024', { byId: (id) => lib[id] }).total, 0);
 assert.deepEqual([shift('2026-01', -1), shift('2026-12', 1), shift('2026', -1)], ['2025-12', '2027-01', '2025']);
+// the log began during the year; several evenings in one day are not a record
+const late = recap({ '2026-11-13': { a: 60 }, '2026-12-01': { a: 90 }, '2026-12-17': { a: 360 } }, '2026', { byId: (id) => lib[id], since: { '2026-12-17': '2026-12-14' } });
+assert.equal(late.from, '2026-11-13'); assert.deepEqual(late.best, { key: '2026-12-01', min: 90 }); assert.equal(late.total, 510);
+assert.equal(r.from, null); assert.equal(recap(days, '2026', { byId: (id) => lib[id] }).from, null);
 const c = calendar(days, new Date(2026, 11, 19)), d = c.filter(Boolean);
 assert.equal(d.length, 365); assert.equal(d.at(-1).key, '2026-12-19'); assert.equal(d[0].key, '2025-12-20');
 assert.equal((d[0].date.getDay() + 6) % 7, c.length - 365, 'starts on the right weekday');

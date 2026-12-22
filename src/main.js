@@ -20,7 +20,7 @@ const PS = LANG === 'en' ? '' : ' '; // space before % in French only
 
 const S = {
   raw: [], games: [], // every copy known; the games shown, copies grouped (see regroup)
-  memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, days: {},
+  memos: {}, news: {}, hltb: {}, version: '', update: null, edit: null, free: null, steamFree: null, gogFree: null, achsum: {}, ach: {}, shots: {}, days: {}, since: {},
   acc: { steamKey: false, steamId: null, epic: null },
   user: { collections: [], favorites: [], hidden: [], closeToTray: true, autostart: false, notify: true, autoBackup: true, backupDir: null },
   friends: null, wishlist: null,
@@ -123,6 +123,10 @@ function toggleIn(list, g) {
 const ST = { playing: [T('En cours', 'Playing'), '#8DB8FF'], done: [T('Fini', 'Finished'), '#6EE7A8'], paused: [T('En pause', 'On hold'), '#FFB020'], dropped: [T('Abandonné', 'Dropped'), '#B8B8C0'], endless: [T('Sans fin', 'Endless'), '#D9A6F5'] };
 const stat = (g) => { const v = S.user.status?.[keyIn(S.user.status, g.id)]?.s; return ST[v] ? v : undefined; };
 const stChip = (g) => { const v = stat(g); return v ? `<span class="stb" data-notr style="color:${ST[v][1]}">${esc(ST[v][0])}</span>` : ''; };
+/** A hand-added game whose exe is gone: nothing to install, its file has to be found again. */
+const lost = (g) => g.source === 'pc' && !g.installed;
+const playTxt = (g) => (g.installed ? T('Jouer', 'Play') : lost(g) ? T('Retrouver…', 'Locate…') : T('Installer', 'Install'));
+const playBtn = (g) => (g.installed ? icon.play : lost(g) ? icon.folder : icon.dl) + esc(playTxt(g));
 function setStatus(g, v) {
   const m = { ...(S.user.status || {}) };
   const same = stat(g) === v;
@@ -656,7 +660,7 @@ function paintHome() {
           <span>${fmtH(last.playtimeMin)} ${pct(last.id) !== null ? ` · ${pct(last.id)}${PS}%` : ''}</span>
           ${lastMemo ? `<span class="memo">✎ ${esc(lastMemo)}</span>` : ''}
         </span>
-        <span class="play sm go" data-act="play-id" data-id="${esc(last.id)}" style="background:${last.accent}">${last.installed ? icon.play + 'Jouer' : icon.dl + 'Installer'}</span>
+        <span class="play sm go" data-act="play-id" data-id="${esc(last.id)}" style="background:${last.accent}">${playBtn(last)}</span>
       </span>
     </button>` : ''}
 
@@ -710,18 +714,18 @@ async function ensureNews(g) {
   if (!g?.steamAppid || S.news[g.steamAppid]) return;
   S.news[g.steamAppid] = [];
   try { S.news[g.steamAppid] = await invoke('news', { appid: g.steamAppid }); } catch { /* offline */ }
-  if (S.view === 'game' && cur()?.steamAppid === g.steamAppid) renderGame();
+  if (S.view === 'game' && cur()?.steamAppid === g.steamAppid) arrived();
 }
 async function ensureAch(g, force) {
   if (!g || (S.ach[g.id] && !force)) return;
   S.ach[g.id] = null;
   try { S.ach[g.id] = await invoke('achievements', { id: g.id }); } catch (e) { S.ach[g.id] = { unlocked: 0, total: 0, list: [], note: String(e) }; }
-  if (S.view === 'game' && S.sel === g.id) renderGame();
+  if (S.view === 'game' && S.sel === g.id) arrived();
 }
 async function ensureShots(g) {
   if (!g || S.shots[g.id]) return;
   try { S.shots[g.id] = await invoke('screenshots', { id: g.id }); } catch { S.shots[g.id] = []; }
-  if (S.view === 'game' && S.sel === g.id) renderGame();
+  if (S.view === 'game' && S.sel === g.id) arrived();
 }
 
 function optsMenu(g) {
@@ -749,12 +753,12 @@ function optsMenu(g) {
     <div class="subwrap">
       <button class="mi" data-act="sub" data-v="manage">Gérer<span class="r">${icon.right}</span></button>
       ${S.sub === 'manage' ? `<div class="menu solid submenu" role="menu">
-        ${st && !g.installed ? `<button class="mi" data-act="url" data-v="steam://install/${g.steamAppid}">Installer</button>` : ''}
-        ${st && g.update ? `<button class="mi" data-act="url" data-v="steam://nav/downloads">Mettre à jour</button>` : ''}
-        ${st && g.installed ? `<button class="mi" data-act="url" data-v="steam://validate/${g.steamAppid}">Vérifier les fichiers</button>` : ''}
-        ${st && g.installed ? `<button class="mi danger" data-act="url" data-v="steam://uninstall/${g.steamAppid}">Désinstaller…</button>` : ''}
-        ${g.source === 'epic' ? `<button class="mi" data-act="url" data-v="com.epicgames.launcher://store/library">Ouvrir Epic</button>` : ''}
-        ${st ? `<button class="mi" data-act="url" data-v="steam://nav/games/details/${g.steamAppid}">Voir dans Steam</button>` : ''}
+        ${st && !g.installed ? `<button class="mi" data-act="store" data-v="steam://install/${g.steamAppid}">Installer</button>` : ''}
+        ${st && g.update ? `<button class="mi" data-act="store" data-v="steam://nav/downloads">Mettre à jour</button>` : ''}
+        ${st && g.installed ? `<button class="mi" data-act="store" data-v="steam://validate/${g.steamAppid}">Vérifier les fichiers</button>` : ''}
+        ${st && g.installed ? `<button class="mi danger" data-act="store" data-v="steam://uninstall/${g.steamAppid}">Désinstaller…</button>` : ''}
+        ${g.source === 'epic' ? `<button class="mi" data-act="store" data-v="com.epicgames.launcher://store/library">Ouvrir Epic</button>` : ''}
+        ${st ? `<button class="mi" data-act="store" data-v="steam://nav/games/details/${g.steamAppid}">Voir dans Steam</button>` : ''}
         ${g.steamAppid ? `<button class="mi" data-act="url" data-v="https://store.steampowered.com/app/${g.steamAppid}">Page Steam</button>` : ''}
         <div class="sep"></div>
         <button class="mi" data-act="hide">${isHidden(g) ? 'Afficher' : 'Masquer'}</button>
@@ -769,7 +773,7 @@ function achPanel(g) {
   const a = S.ach[g.id];
   if (a === undefined || a === null) return '<div class="empty">…</div>';
   const note = a.note ? `<div class="note">${esc(a.note)}${/Clé|Connecte/.test(a.note) ? ' <button class="btn2 pri" data-act="settings">Paramètres</button>' : ''}</div>` : '';
-  if (!a.total) return `<div style="padding-top:20px">${note || '<div class="empty">Aucun</div>'}</div>`;
+  if (!a.total || a.ok === false) return `<div style="padding-top:20px">${note || '<div class="empty">Aucun</div>'}</div>`;
   const p = Math.round((a.unlocked / a.total) * 100);
   let l = a.list;
   if (S.achF === 'got') l = l.filter((x) => x.unlocked);
@@ -832,7 +836,7 @@ function hltbCard(g) {
 async function ensureHltb(g) {
   if (!g || S.hltb[g.id] !== undefined || isSoft(g)) return;
   try { S.hltb[g.id] = await invoke('hltb', { id: g.id }); } catch (e) { S.hltb[g.id] = { err: String(e) }; }
-  if (S.view === 'game' && S.sel === g.id) renderGame();
+  if (S.view === 'game' && S.sel === g.id) arrived();
 }
 
 function reviewPanel(g) {
@@ -854,11 +858,11 @@ const TUNE_CUR = {}; // game id -> { values, backup } read from its config file,
 const TUNE_LAST = {}; // game id -> last recommendation shown (what « Appliquer » writes)
 const tunePrefs = (g) => ({ slider: 2, target: Math.min(HW?.hz || 60, 120), ...(S.user.tuning?.[g.id] || {}) });
 function ensureTune(g) {
-  if (!HW) invoke('hw_info').then((h) => { HW = h; if (S.view === 'game' && S.tab === 'tune') renderGame(); }).catch(() => {});
+  if (!HW) invoke('hw_info').then((h) => { HW = h; if (S.view === 'game' && S.tab === 'tune') arrived(); }).catch(() => {});
   const sh = sheetFor(g);
   if (sh && !(g.id in TUNE_CUR)) {
     TUNE_CUR[g.id] = null;
-    invoke('game_settings', { format: sh.config.format }).then((c) => { TUNE_CUR[g.id] = c; if (S.view === 'game' && S.tab === 'tune') renderGame(); }).catch(() => {});
+    invoke('game_settings', { format: sh.config.format }).then((c) => { TUNE_CUR[g.id] = c; if (S.view === 'game' && S.tab === 'tune') arrived(); }).catch(() => {});
   }
 }
 const tv = (v) => (v === true ? T('Activé', 'On') : v === false ? T('Désactivé', 'Off') : v === undefined || v === null || v === '' ? '—' : String(v).replace(/^UI-Settings-Video-QualitySetting-/, ''));
@@ -948,7 +952,18 @@ function memoPanel(g) {
   </div>`;
 }
 
-function renderGame() { keepScroll($('#game'), paintGame); optsSlot(); const g = cur(); if (g) paintMem(g); }
+/** Something came (achievements, news, durations…) for the page on screen. Drawing it again takes the cursor out of
+ * a field: while one is in use, the page waits. */
+const inField = () => document.activeElement?.matches('#game textarea, #game input');
+let pressed = false; // a click under way: the button must not be replaced under the finger
+for (const [ev, v] of [['pointerdown', true], ['pointerup', false], ['pointercancel', false]]) addEventListener(ev, () => { pressed = v; }, true);
+function arrived() { if (inField()) S.late = true; else renderGame(); }
+function catchUp() {
+  if (!S.late || S.view !== 'game') return;
+  if (pressed) setTimeout(catchUp, 200); else if (!inField()) renderGame();
+}
+document.addEventListener('focusout', () => { if (S.late) setTimeout(catchUp, 200); });
+function renderGame() { S.late = false; keepScroll($('#game'), paintGame); optsSlot(); const g = cur(); if (g) paintMem(g); }
 function paintGame() {
   const g = cur();
   if (!g) { goHome(); return; }
@@ -969,15 +984,15 @@ function paintGame() {
     <section class="ghero">
       <div class="body">
         <div class="gmain">
-          <span class="kicker"><span class="dot"></span>${g.update ? 'MISE À JOUR' : !g.installed ? 'NON INSTALLÉ' : g.lastPlayed ? ago(g.lastPlayed).toUpperCase() : ''}</span>
+          <span class="kicker"><span class="dot"></span>${g.update ? 'MISE À JOUR' : lost(g) ? T('INTROUVABLE', 'NOT FOUND') : !g.installed ? 'NON INSTALLÉ' : g.lastPlayed ? ago(g.lastPlayed).toUpperCase() : ''}</span>
           ${title}
           <div class="tags">
             ${g.copies ? g.copies.map((c) => `<button class="tag glass${c.id === g.id ? ' on' : ''}" data-act="copy" data-v="${esc(c.id)}" aria-pressed="${c.id === g.id}" title="${esc(`${c.id === g.id ? T('Copie lancée par Jouer', 'The copy Play starts') : T('Lancer plutôt cette copie', 'Start this copy instead')} · ${fmtH(c.playtimeMin)}${c.installed ? '' : ` · ${T('non installée', 'not installed')}`}`)}">${c.id === g.id ? icon.tick : ''}${SRC[c.source]}</button>`).join('') : `<span class="tag glass">${SRC[g.source]}</span>`}
             ${g.tags.slice(0, 5).map((t) => `<button class="tag glass" data-act="gocol" data-v="${esc(t)}" style="color:${catColor(t)}">${esc(lbl(t))}</button>`).join('')}
           </div>
           <div class="btns">
-            <button class="play" data-act="play"${isAdmin(g) ? ` title="${esc(T('Lancement en admin (UAC)', 'Runs as admin (UAC)'))}"` : ''}>${g.installed ? icon.play + 'Jouer' : icon.dl + 'Installer'}${g.installed && isAdmin(g) ? `<span class="adm">${icon.shield}</span>` : ''}</button>
-            ${g.update && g.source === 'steam' ? `<button class="ghost glass" data-act="url" data-v="steam://nav/downloads">${icon.upd}Mettre à jour</button>` : ''}
+            <button class="play" data-act="play"${isAdmin(g) ? ` title="${esc(T('Lancement en admin (UAC)', 'Runs as admin (UAC)'))}"` : ''}>${playBtn(g)}${g.installed && isAdmin(g) ? `<span class="adm">${icon.shield}</span>` : ''}</button>
+            ${g.update && g.source === 'steam' ? `<button class="ghost glass" data-act="store" data-v="steam://nav/downloads">${icon.upd}Mettre à jour</button>` : ''}
             <button class="ibtn glass round" data-act="fav" aria-label="${isFav(g) ? 'Retirer des favoris' : 'Ajouter aux favoris'}" style="color:${isFav(g) ? '#FFD45C' : '#fff'}">${icon.star(isFav(g))}</button>
             ${isSoft(g) ? '' : `<div class="anchor" data-notr>
               <button class="ghost glass st" data-act="menu" data-menu="status" aria-expanded="${S.menu === 'status'}">${stat(g) ? `<span class="cdot" style="background:${ST[stat(g)][1]}"></span>${esc(ST[stat(g)][0])}` : esc(T('Statut', 'Status'))}${icon.chev}</button>
@@ -1084,14 +1099,15 @@ function calendarBox() {
     <div class="cal" style="grid-template-columns:30px repeat(${weeks}, minmax(0, 1fr))">
       ${months.map(([w, n]) => `<span class="cm" style="grid-column:${w + 1};grid-row:1">${esc(n)}</span>`).join('')}
       ${[0, 2, 4].map((i) => `<span class="cd" style="grid-column:1;grid-row:${i + 2}">${esc(dn(i))}</span>`).join('')}
-      ${cells.map((c, i) => (c ? `<i class="l${c.level}" style="grid-column:${Math.floor(i / 7) + 2};grid-row:${i % 7 + 2}" title="${esc(`${keyDate(c.key, { weekday: 'long', day: 'numeric', month: 'long' })} · ${c.min ? hm(c.min) : T('rien', 'nothing')}`)}"></i>` : '')).join('')}
+      ${cells.map((c, i) => (c ? `<i class="l${c.level}" style="grid-column:${Math.floor(i / 7) + 2};grid-row:${i % 7 + 2}" title="${esc(`${keyDate(c.key, { weekday: 'long', day: 'numeric', month: 'long' })} · ${c.min ? hm(c.min) : T('rien', 'nothing')}${S.since[c.key] ? ` (${T('depuis le', 'since')} ${keyDate(S.since[c.key])})` : ''}`)}"></i>` : '')).join('')}
     </div>
     <div class="cal-k"><span>${esc(T('rien', 'none'))}</span>${[0, 1, 2, 3, 4].map((l) => `<i class="l${l}"></i>`).join('')}<span>${esc(T('3 h et plus', '3 h or more'))}</span></div></section>`;
 }
 function recapBox() {
   const p = S.period ||= dayKey(new Date()).slice(0, 7), year = p.length === 4;
-  const done = Object.fromEntries(Object.entries(S.user.status || {}).filter(([, x]) => x.s === 'done').map(([id, x]) => [id, x.at]));
-  const r = recap(S.days, p, { byId, done }), old = recap(S.days, shift(p, -1), { byId });
+  // marked long after: the day it was last played
+  const done = Object.fromEntries(Object.entries(S.user.status || {}).filter(([, x]) => x.s === 'done').map(([id, x]) => [id, Math.min(x.at, byId(id)?.lastPlayed || x.at)]));
+  const r = recap(S.days, p, { byId, done, since: S.since }), old = recap(S.days, shift(p, -1), { byId });
   const last = dayKey(new Date()).slice(0, p.length);
   const names = (l) => l.map((g) => esc(g.name)).join(', ');
   // only between two finished periods that the log covers whole
@@ -1099,13 +1115,13 @@ function recapBox() {
   const diff = p < last && since && since.slice(0, p.length) < prev && old.total && r.total ? Math.round((r.total / old.total - 1) * 100) : null;
   const fig = (v, k) => `<div><b>${v}</b><span>${esc(k)}</span></div>`;
   const body = !r.total ? `<p class="muted">${esc(T('Aucune partie', 'Nothing'))}</p>` : `
-    <div class="rc-fig">${fig(fmtH(r.total), T('de jeu', 'played'))}${fig(r.days, T(r.days > 1 ? 'jours joués' : 'jour joué', r.days > 1 ? 'days played' : 'day played'))}${fig(r.count, T(r.count > 1 ? 'jeux' : 'jeu', r.count > 1 ? 'games' : 'game'))}${fig(hm(Math.round(r.total / r.days)), T('par jour', 'per day'))}${fig(r.streak, T('d\'affilée', 'in a row'))}${fig(hm(r.best.min), `${T('record', 'best')}, ${keyDate(r.best.key, { day: 'numeric', month: 'short' })}`)}${diff === null ? '' : fig(`${diff > 0 ? '+' : ''}${diff}${PS}%`, `${T('depuis', 'since')} ${perName(prev)}`)}</div>
+    <div class="rc-fig">${fig(fmtH(r.total), T('de jeu', 'played'))}${fig(r.days, T(r.days > 1 ? 'jours joués' : 'jour joué', r.days > 1 ? 'days played' : 'day played'))}${fig(r.count, T(r.count > 1 ? 'jeux' : 'jeu', r.count > 1 ? 'games' : 'game'))}${fig(hm(Math.round(r.total / r.days)), T('par jour', 'per day'))}${fig(r.streak, T('d\'affilée', 'in a row'))}${r.best ? fig(hm(r.best.min), `${T('record', 'best')}, ${keyDate(r.best.key, { day: 'numeric', month: 'short' })}`) : ''}${diff === null ? '' : fig(`${diff > 0 ? '+' : ''}${diff}${PS}%`, `${T('depuis', 'since')} ${perName(prev)}`)}</div>
     <div class="rc-cols"><ol>${r.top.slice(0, year ? 10 : 5).map((x) => `<li><button data-act="sel" data-id="${esc(x.g.id)}">${esc(x.g.name)}</button><span>${hm(x.min)}</span></li>`).join('')}</ol>
       <dl>${r.genres.length ? `<dt>${esc(T('Genres', 'Genres'))}</dt><dd>${r.genres.slice(0, 3).map(([t, m]) => `${esc(X(lbl(t)))} (${hm(m)})`).join(', ')}</dd>` : ''}
         ${r.fresh.length ? `<dt>${esc(T('Découverts', 'Discovered'))}</dt><dd>${names(r.fresh.slice(0, 8))}${r.fresh.length > 8 ? '…' : ''}</dd>` : ''}
         ${r.done.length ? `<dt>${esc(T('Finis', 'Finished'))}</dt><dd>${names(r.done)}</dd>` : ''}</dl></div>`;
   return `<section class="panel glass sbox rc" data-notr>
-    <div class="rc-head"><h3>${esc(T('Rétrospective', 'Recap'))}</h3>
+    <div class="rc-head"><h3>${esc(T('Rétrospective', 'Recap'))}${r.from ? ` <span class="muted">${esc(`${T('depuis le', 'since')} ${keyDate(r.from)}`)}</span>` : ''}</h3>
       <div class="fseg glass" role="group">${[['m', T('Mois', 'Month')], ['y', T('Année', 'Year')]].map(([k, l]) => `<button data-act="rc-kind" data-v="${k}" aria-pressed="${(k === 'y') === year}">${esc(l)}</button>`).join('')}</div>
       <div class="rc-nav"><button class="ibtn" data-act="rc-go" data-v="-1" aria-label="${esc(T('Avant', 'Earlier'))}">${I('<path d="M15 6l-6 6 6 6"/>')}</button><b>${esc(perName(p))}</b><button class="ibtn" data-act="rc-go" data-v="1" ${p >= last ? 'disabled' : ''} aria-label="${esc(T('Après', 'Later'))}">${icon.right}</button></div></div>
     ${body}</section>`;
@@ -1389,14 +1405,14 @@ async function refresh(force = false) {
   loadActivity();
 }
 /** Minutes per day and per game (activity.rs). */
-const loadActivity = () => invoke('get_activity').then((d) => { S.days = d || {}; if (S.view === 'stats') renderStats(); else S.homeDirty = true; }).catch(() => {});
+const loadActivity = () => invoke('get_activity').then((d) => { setLog(d); if (S.view === 'stats') renderStats(); else S.homeDirty = true; }).catch(() => {});
 
 async function saveMemo() {
   const g = cur(); const ta = $('#memo-ta'); if (!g || !ta) return;
   const text = ta.value.trim();
-  ls.set('draft', null);
   const id = keyIn(S.memos, g.id);
-  await invoke('set_memo', { id, text });
+  try { await invoke('set_memo', { id, text }); } catch (e) { toast(String(e), 6000); return; } // the draft stays
+  ls.set('draft', null);
   if (text) S.memos[id] = text; else delete S.memos[id];
   S.homeDirty = true;
   toast(text ? 'Enregistré' : 'Effacé');
@@ -1405,6 +1421,9 @@ async function saveMemo() {
 
 async function launch(g, el, cli) {
   if (!g || devPrompt.end) return;
+  if (lost(g)) { locate(g); return; }
+  if (launch.id === g.id && performance.now() - launch.at < 3000) return; // double click
+  launch.id = g.id; launch.at = performance.now();
   el?.classList.remove('launching'); void el?.offsetWidth; el?.classList.add('launching');
   if (g.installed && S.user.devGuard && VIG.caps.devState && !(cli && document.hidden)) { // asked from outside with the window hidden: nobody could answer the card
     // usually already fetched (hover, game page): otherwise wait 350 ms at most, then play anyway
@@ -1413,6 +1432,7 @@ async function launch(g, el, cli) {
   }
   try { await invoke('launch', { id: g.id }); toast(g.installed ? `${g.name}…` : 'Installation…'); }
   catch (err) {
+    launch.id = null; // may be asked again at once
     if (String(err) === 'exe-changed') {
       // the exe was replaced since it was added: never elevate it silently
       if (cli) invoke('show_window').catch(() => {}); // the question needs a visible window
@@ -1422,6 +1442,14 @@ async function launch(g, el, cli) {
     }
     toast(String(err) === 'uac-refused' ? T('Lancement annulé : droits admin refusés', 'Launch cancelled: admin rights refused') : String(err));
   }
+}
+
+/** The library as Rust has it now (a game was just added or changed). */
+async function reload() { S.raw = await invoke('get_cached'); regroup(); S.homeDirty = true; }
+async function locate(g) {
+  const exe = await invoke('move_custom', { id: g.id }).catch((e) => { toast(String(e)); return null; });
+  if (!exe) return;
+  await reload(); render(); toast('Enregistré'); refresh();
 }
 
 async function loadAccounts() { try { S.acc = await invoke('accounts_status'); } catch { /* ignore */ } }
@@ -1453,7 +1481,7 @@ document.addEventListener('click', async (e) => {
       render(); window.scrollTo({ top: 0 }); return;
     case 'folder': if (g) invoke('open_folder', { id: g.id }).catch((err) => toast(String(err))); break;
     case 'openfile': invoke('open_path', { path: v }).catch((err) => toast(String(err))); return;
-    case 'url': invoke('open_url', { url: v }).catch((err) => toast(String(err))); break;
+    case 'url': case 'store': invoke(`open_${el.dataset.act}`, { url: v }).catch((err) => toast(String(err))); break;
     case 'menu': S.menu = S.menu === el.dataset.menu ? null : el.dataset.menu; S.sub = null;
       if (S.menu === 'free' && S.free === null) invoke('free_games').then((f) => { S.free = f; renderFree(); }).catch(() => { S.free = []; renderFree(); });
       if (S.menu === 'friends') { S.friends = S.friends ?? null; loadSocial(); }
@@ -1561,7 +1589,7 @@ document.addEventListener('click', async (e) => {
       catch (err) { $('#steam-err').textContent = String(err); }
       return;
     }
-    case 'steam-del': await invoke('set_steam_key', { key: '' }); await loadAccounts(); renderModal(); return;
+    case 'steam-del': await invoke('set_steam_key', { key: '' }).catch((err) => toast(String(err))); await loadAccounts(); renderModal(); return;
     case 'epic-login': invoke('epic_login').catch((err) => toast(String(err))); return;
     case 'epic-save': {
       const code = $('#epic-code').value; $('#epic-err').textContent = 'Connexion…';
@@ -1569,7 +1597,7 @@ document.addEventListener('click', async (e) => {
       catch (err) { $('#epic-err').textContent = String(err); }
       return;
     }
-    case 'epic-off': await invoke('epic_disconnect'); await loadAccounts(); renderModal(); return;
+    case 'epic-off': await invoke('epic_disconnect').catch((err) => toast(String(err))); await loadAccounts(); renderModal(); return;
     case 'rate': {
       const r = el.getBoundingClientRect();
       const val = +v - (e.clientX - r.left < r.width / 2 ? 0.5 : 0);
@@ -1593,8 +1621,8 @@ document.addEventListener('click', async (e) => {
       const id = await invoke('add_custom').catch((err) => { toast(String(err)); return null; });
       if (!id) return;
       toast('Ajouté');
-      await refresh();
-      openEdit(id);
+      await reload(); if (S.view === 'home') renderHome();
+      openEdit(id); refresh();
       return;
     }
     case 'editgame': S.menu = null; openEdit(g.id); return;
@@ -1608,7 +1636,7 @@ document.addEventListener('click', async (e) => {
     case 'pick-reset': S.user.pickSkip = []; saveUser(); pickNext(); renderModal(); return;
     case 'pick-play': { const pg = S.pick?.game; S.modal = null; renderModal(); launch(pg, el); return; }
     case 'pick-page': { const id = S.pick?.game?.id; S.modal = null; renderModal(); if (id) select(id); return; }
-    case 'removegame': await invoke('remove_custom', { id: g.id }); S.raw = S.raw.filter((x) => x.id !== g.id); regroup(); toast('Jeu retiré'); goHome(); return;
+    case 'removegame': try { await invoke('remove_custom', { id: g.id }); } catch (err) { toast(String(err)); return; } S.raw = S.raw.filter((x) => x.id !== g.id); regroup(); toast('Jeu retiré'); goHome(); return;
     case 'eg-search': {
       const q = $('#eg-q').value.trim(); S.edit.name = $('#eg-name').value; S.edit.q = q;
       S.edit.hits = await invoke('steam_search', { q }).catch(() => []); renderModal(); return;
@@ -1617,11 +1645,12 @@ document.addEventListener('click', async (e) => {
     case 'eg-none': S.edit.appid = null; S.edit.name = $('#eg-name').value; renderModal(); return;
     case 'eg-save': {
       const name = $('#eg-name').value.trim() || S.edit.name;
-      await invoke('update_custom', { id: S.edit.id, name, steamAppid: S.edit.appid || null });
-      S.modal = null; renderModal(); toast('Enregistré'); await refresh(); if (S.view === 'game') renderGame(); return;
+      try { await invoke('update_custom', { id: S.edit.id, name, steamAppid: S.edit.appid || null }); } catch (err) { toast(String(err)); return; }
+      S.modal = null; renderModal(); toast('Enregistré'); await reload(); render(); await refresh(); if (S.view === 'game') arrived(); return;
     }
     case 'eg-remove':
-      await invoke('remove_custom', { id: S.edit.id }); S.modal = null; renderModal();
+      try { await invoke('remove_custom', { id: S.edit.id }); } catch (err) { toast(String(err)); return; }
+      S.modal = null; renderModal();
       S.raw = S.raw.filter((x) => x.id !== S.edit.id); regroup(); toast('Jeu retiré'); goHome(); return;
     case 'lang': S.user.lang = v; await invoke('set_user', { u: S.user }).catch(() => {}); setLang(v); return;
     case 'acc-mode': P.accentMode = v; savePrefs(); renderModal(); render(); return;
@@ -1634,7 +1663,7 @@ document.addEventListener('click', async (e) => {
       catch (err) { st.textContent = String(err); }
       return;
     }
-    case 'up-install': toast('Téléchargement de la mise à jour…'); invoke('install_update').catch((err) => toast(String(err))); return;
+    case 'up-install': if (!S.update?.portable) toast('Téléchargement de la mise à jour…'); invoke('install_update').catch((err) => toast(String(err))); return;
     case 'wp-mode': P.wp = v; savePrefs(); renderModal(); if (S.view === 'home') renderHome(); return;
     case 'wp-clear': await invoke('set_wallpaper', { dataUrl: '' }); wpPath = null; wpTint = null; renderModal(); if (S.view === 'home') renderHome(); return;
   }
@@ -1737,6 +1766,13 @@ document.addEventListener('input', (e) => {
     if (S.view === 'home') renderHome();
   }
 });
+/** Rust reads JPEG and PNG; the other pictures the page can show (WebP, AVIF, BMP…) become a JPEG. */
+async function asJpeg(f) {
+  if (['image/jpeg', 'image/png'].includes(f.type)) return f;
+  const b = await createImageBitmap(f), c = new OffscreenCanvas(b.width, b.height);
+  c.getContext('2d').drawImage(b, 0, 0);
+  return c.convertToBlob({ type: 'image/jpeg', quality: 0.92 });
+}
 document.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.dataset.pref) { S.user[t.dataset.pref] = t.checked; saveUser(); }
@@ -1748,10 +1784,11 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'acc-pick') { P.accentFixed = t.value; savePrefs(); renderModal(); render(); }
   if (t.id === 'wp-game') { P.wpGame = t.value; savePrefs(); if (S.view === 'home') renderHome(); }
   if (t.id === 'wp-file' && t.files[0]) {
-    const f = t.files[0];
-    const url = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(f); });
-    try { await invoke('set_wallpaper', { dataUrl: url }); wpPath = await invoke('get_wallpaper'); await loadWpTint(); renderModal(); if (S.view === 'home') renderHome(); toast('Enregistré'); }
-    catch (err) { $('#wp-err').textContent = String(err); }
+    try {
+      const f = await asJpeg(t.files[0]);
+      const url = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(f); });
+      await invoke('set_wallpaper', { dataUrl: url }); wpPath = await invoke('get_wallpaper'); await loadWpTint(); renderModal(); if (S.view === 'home') renderHome(); toast('Enregistré'); }
+    catch (err) { t.value = ''; $('#wp-err').textContent = err instanceof Error ? T('Image illisible', 'Unreadable image') : String(err); }
   }
 });
 
@@ -1819,7 +1856,7 @@ function pickHtml() {
         ${why ? `<span class="pick-why" data-notr>${esc(why)}</span>` : ''}
         ${memoOf(g.id) ? `<span class="muted memo" data-notr>✎ ${esc(memoOf(g.id))}</span>` : ''}
         <div class="pick-btns" data-notr>
-          <button class="btn2 pri" data-act="pick-play">${esc(g.installed ? T('Jouer', 'Play') : T('Installer', 'Install'))}</button>
+          <button class="btn2 pri" data-act="pick-play">${esc(playTxt(g))}</button>
           <button class="btn2" data-act="pick-next">${esc(T('Un autre', 'Another one'))}</button>
           <button class="btn2" data-act="pick-skip" title="${esc(T('Ne plus me le proposer', 'Never suggest it again'))}">${esc(T('Pas celui-là', 'Not this one'))}</button>
         </div>
@@ -1916,7 +1953,7 @@ function palList() {
     ? `<div class="pal-row" role="option" data-pi="${i}" aria-selected="${i === p.i}">
         <span class="pal-ic cov">${x.g.cover ? `<img src="${esc(th(x.g.cover, 80))}" alt="" loading="lazy">` : ''}</span>
         <span class="pal-t"><b>${esc(x.g.name)}</b><span class="muted">${esc(SRC[x.g.source] || '')}${x.g.lastPlayed ? ` · ${esc(ago(x.g.lastPlayed))}` : ''}${isAdmin(x.g) ? ` · ${esc(T('admin', 'admin'))}` : ''}</span></span>
-        <span class="pal-go">${x.g.installed ? T('Jouer', 'Play') : T('Installer', 'Install')}</span></div>`
+        <span class="pal-go">${esc(playTxt(x.g))}</span></div>`
     : `<div class="pal-row" role="option" data-pi="${i}" aria-selected="${i === p.i}">
         <span class="pal-ic">${icon.right}</span><span class="pal-t"><b>${esc(x.c.t)}</b></span>${kbd(x.c.k)}</div>`).join('')
     || `<div class="pal-empty muted">${esc(T('Aucun résultat.', 'No results.'))}</div>`;
@@ -2027,9 +2064,15 @@ function onLibrary(list) {
   }, wait);
 }
 
+/** Settings and notes: the page never starts from empty ones because another program holds the file. */
+async function sure(cmd) {
+  for (;;) { try { return await invoke(cmd); } catch (e) { toast(String(e), 4000); await new Promise((r) => setTimeout(r, 1500)); } }
+}
+const setLog = (l) => { S.days = l?.days || {}; S.since = l?.since || {}; };
+
 (async () => {
-  const [lib, memos, achsum, user, boot] = await Promise.all([invoke('get_cached'), invoke('get_memos'), invoke('get_achsum'), invoke('get_user'), invoke('boot_info')]);
-  [S.hltb, S.days] = await Promise.all([invoke('get_hltb').catch(() => ({})), invoke('get_activity').catch(() => ({}))]);
+  const [lib, memos, achsum, user, boot] = await Promise.all([invoke('get_cached'), sure('get_memos'), invoke('get_achsum'), sure('get_user'), invoke('boot_info')]);
+  await Promise.all([invoke('get_hltb').then((h) => { S.hltb = h; }).catch(() => {}), invoke('get_activity').then(setLog).catch(() => {})]);
   S.memos = memos; S.achsum = achsum; S.user = { ...S.user, ...user }; S.raw = lib; regroup();
   if (S.user.lang !== LANG) { S.user.lang = LANG; saveUser(); }
   startI18n();
@@ -2059,7 +2102,7 @@ function onLibrary(list) {
   };
   await listen('cli', (e) => onCli(e.payload));
   for (const c of await invoke('take_cli').catch(() => [])) onCli(c);
-  await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') renderGame(); });
+  await listen('hw', (e) => { HW = e.payload; if (S.view === 'game' && S.tab === 'tune') arrived(); });
   await listen('hltb', (e) => { S.hltb[e.payload.id] = e.payload.v; if (S.view === 'home' && queue().some((g) => ids(g).includes(e.payload.id))) renderHome(); });
   await listen('tell', (e) => toast(e.payload.msg, 8000));
   await listen('vigie', (e) => { if (e.payload?.msg) toast(`Lookout · ${e.payload.msg}`, 6000); });

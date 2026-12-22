@@ -175,7 +175,7 @@ pub fn restore_file(file: &Path) -> Result<String, String> {
 
 /// Is Cyberpunk running? Applying then would be undone: the game rewrites the file when it quits.
 pub fn cp2077_running() -> bool {
-    crate::win::exe_paths().iter().any(|e| e.ends_with("\\cyberpunk2077.exe"))
+    crate::win::processes().iter().any(|p| p.path.ends_with("\\cyberpunk2077.exe"))
 }
 
 #[cfg(test)]

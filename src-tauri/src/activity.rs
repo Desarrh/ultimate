@@ -11,6 +11,8 @@ pub type Days = BTreeMap<String, HashMap<String, u64>>;
 #[serde(default)]
 pub struct Activity {
     pub days: Days,
+    /// days that hold what was played since an older one (Ultimate was closed meanwhile): day -> that older day
+    pub since: BTreeMap<String, String>,
     /// session minutes the store's counter has not shown yet
     ahead: HashMap<String, u64>,
 }
@@ -97,6 +99,10 @@ fn grow(a: &mut Activity, prev: (&String, &HashMap<String, u64>), now: &HashMap<
         }
         if gain > 0 {
             let on = last(id).filter(|d| d.as_str() > prev.0.as_str() && d.as_str() <= day).unwrap_or_else(|| day.to_string());
+            // two hours or more over several days: maybe several evenings, only their sum is known
+            if gain >= 120 && num(&on).zip(num(prev.0)).is_some_and(|(d, p)| d - p > 1) {
+                a.since.entry(on.clone()).and_modify(|s| if *s > *prev.0 { *s = prev.0.clone() }).or_insert_with(|| prev.0.clone());
+            }
             *a.days.entry(on).or_default().entry(id.clone()).or_default() += gain;
         }
     }
@@ -110,7 +116,7 @@ pub fn snapshot(dir: &Path, prev: Option<(&String, &HashMap<String, u64>)>, now:
     if let Some(p) = prev {
         grow(&mut a, p, now, &today(), last);
     }
-    crate::save(&file(dir), &a);
+    let _ = crate::save(&file(dir), &a);
 }
 
 /// End of a session: seconds per local day.
@@ -124,12 +130,17 @@ pub fn add_session(dir: &Path, id: &str, secs: &BTreeMap<String, u64>) {
             *a.ahead.entry(id.into()).or_default() += m;
         }
     }
-    crate::save(&file(dir), &a);
+    let _ = crate::save(&file(dir), &a);
 }
 
-pub fn days(dir: &Path) -> Days {
+/// What the page shows.
+#[derive(Serialize)]
+pub struct Log { pub days: Days, pub since: BTreeMap<String, String> }
+
+pub fn log(dir: &Path) -> Log {
     let _g = LOCK.lock().unwrap();
-    read(dir).days
+    let a = read(dir);
+    Log { days: a.days, since: a.since }
 }
 
 #[cfg(test)]
@@ -167,16 +178,29 @@ mod tests {
     }
 
     #[test]
+    fn several_evenings_at_once_are_said_so() {
+        let mut a = Activity::default();
+        let (d14, last) = ("2026-12-14".to_string(), |_: &str| Some("2026-12-17".to_string()));
+        grow(&mut a, (&d14, &m(&[("steam:1", 0), ("steam:2", 0)])), &m(&[("steam:1", 360), ("steam:2", 40)]), "2026-12-18", last);
+        assert_eq!(a.days["2026-12-17"]["steam:1"], 360);
+        assert_eq!(a.since["2026-12-17"], d14);
+        // the evening of the day before: nothing to add
+        let mut b = Activity::default();
+        grow(&mut b, (&"2026-12-16".to_string(), &m(&[("steam:1", 0)])), &m(&[("steam:1", 360)]), "2026-12-18", last);
+        assert!(b.since.is_empty());
+    }
+
+    #[test]
     fn rebuilt_from_the_old_history() {
         let dir = std::env::temp_dir().join(format!("ultimate-act-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("history.json"), r#"{"2026-12-01":{"a":60},"2026-12-02":{"a":90,"b":20}}"#).unwrap();
-        let d = days(&dir);
+        let d = log(&dir).days;
         assert_eq!(d["2026-12-02"], m(&[("a", 30), ("b", 20)]));
         assert_eq!(d.len(), 1);
         add_session(&dir, "a", &BTreeMap::from([("2026-12-03".to_string(), 3600)]));
-        assert_eq!(days(&dir)["2026-12-03"]["a"], 60);
+        assert_eq!(log(&dir).days["2026-12-03"]["a"], 60);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

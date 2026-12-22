@@ -71,8 +71,17 @@ fn steam_playtimes(root: &PathBuf) -> HashMap<u32, (u64, u64)> {
     out
 }
 
+/// Minutes and last play per game from Steam's local file, if it changed since `seen`.
+pub fn steam_counters(seen: Option<std::time::SystemTime>) -> Option<(std::time::SystemTime, HashMap<u32, (u64, u64)>)> {
+    let root = steam_root()?;
+    let t = fs::metadata(active_localconfig(&root)?.1).ok()?.modified().ok()?;
+    (seen != Some(t)).then(|| (t, steam_playtimes(&root)))
+}
+
 fn steam() -> Vec<Game> {
-    let Some(root) = steam_root() else { return vec![] };
+    steam_root().map(steam_in).unwrap_or_default()
+}
+fn steam_in(root: PathBuf) -> Vec<Game> {
     let times = steam_playtimes(&root);
     let mut libs = vec![root.clone()];
     if let Ok(txt) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
@@ -110,6 +119,9 @@ fn steam() -> Vec<Game> {
                 continue;
             }
             let (pt, lp) = times.get(&id).copied().unwrap_or((0, 0));
+            // bit 4: fully installed. A first download has the others only (no flags at all: an old file)
+            let flags = st.num("StateFlags");
+            let installed = flags == 0 || flags & 4 != 0;
             out.push(Game {
                 id: format!("steam:{id}"),
                 source: "steam".into(),
@@ -120,8 +132,8 @@ fn steam() -> Vec<Game> {
                 playtime_min: pt,
                 last_played: lp.max(st.num("LastPlayed")),
                 size: st.num("SizeOnDisk"),
-                installed: true,
-                update: st.num("StateFlags") & 2 != 0 || st.num("BytesToDownload") > st.num("BytesDownloaded"),
+                installed,
+                update: installed && (flags & 2 != 0 || st.num("BytesToDownload") > st.num("BytesDownloaded")),
                 ..Default::default()
             });
         }
@@ -143,6 +155,11 @@ fn steam() -> Vec<Game> {
         });
     }
     out
+}
+
+/// Epic and GOG keep the record of a game whose drive is unplugged, or whose folder was deleted by hand.
+fn there(dir: &str) -> bool {
+    !dir.is_empty() && std::path::Path::new(dir).is_dir()
 }
 
 // ---------- Epic ----------
@@ -186,9 +203,9 @@ fn epic() -> Vec<Game> {
             ),
             epic_ns: Some(s("CatalogNamespace")),
             epic_app: Some(app.clone()),
-            install_path: Some(s("InstallLocation")),
             size: j.get("InstallSize").and_then(|v| v.as_u64()).unwrap_or(0),
-            installed: true,
+            installed: there(&s("InstallLocation")),
+            install_path: Some(s("InstallLocation")),
             ..Default::default()
         });
     }
@@ -283,9 +300,11 @@ fn gog() -> Vec<Game> {
             id: format!("gog:{id}"),
             source: "gog".into(),
             name: get("gameName"),
+            installed: std::path::Path::new(&exe).is_file(),
             launch: exe,
+            args: Some(get("launchParam")).filter(|a| !a.trim().is_empty()),
+            work_dir: Some(get("workingDir")).filter(|d| !d.is_empty()),
             install_path: Some(get("path")),
-            installed: true,
             ..Default::default()
         });
     }
@@ -295,6 +314,22 @@ fn gog() -> Vec<Game> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A first download in progress, a game whose update waits, and a played game on an unplugged drive.
+    #[test]
+    fn what_steam_really_installed() {
+        let r = std::env::temp_dir().join(format!("ultimate-steam-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&r);
+        fs::create_dir_all(r.join("steamapps")).unwrap();
+        for (id, flags) in [(1, "1026"), (2, "6"), (3, "4")] {
+            fs::write(r.join(format!("steamapps/appmanifest_{id}.acf")), format!("\"AppState\"\n{{\n\"appid\" \"{id}\"\n\"name\" \"Jeu {id}\"\n\"StateFlags\" \"{flags}\"\n\"installdir\" \"X\"\n}}")).unwrap();
+        }
+        let mut g: Vec<_> = steam_in(r.clone()).into_iter().map(|g| (g.id, g.installed, g.update)).collect();
+        g.sort();
+        assert_eq!(g, [("steam:1".into(), false, false), ("steam:2".into(), true, true), ("steam:3".into(), true, false)]);
+        assert!(there(&r.to_string_lossy()) && !there("") && !there(&r.join("gone").to_string_lossy()));
+        let _ = fs::remove_dir_all(&r);
+    }
     #[test]
     fn epic_addons_are_detected() {
         let base = serde_json::json!({ "id": "aaa", "mainGameItem": { "id": "", "namespace": "n" } });

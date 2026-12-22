@@ -23,8 +23,11 @@ pub struct Session {
     pub id: String,
     /// lower-case folder ending with '\': any process inside means the game runs
     pub dir: Option<String>,
-    /// hand-added game: lower-case path of its exe, the only process whose time counts
+    /// hand-added game: lower-case path of its exe
     pub exe: Option<String>,
+    /// hand-added game: its processes, i.e. its exe and what it started from its own folder. The exe may be a
+    /// launcher that closes once the game runs, in a folder shared with other programs
+    pub pids: Vec<u32>,
     /// add the minutes to the game's playtime at the end (not for Steam, which counts its own)
     pub count: bool,
     pub game_mode: bool,
@@ -37,19 +40,25 @@ pub struct Session {
 }
 
 impl Session {
-    /// (is the game running, is it the process whose time counts)
-    fn running(&self, live: &[(u32, String)]) -> (bool, bool) {
-        let exe = self.exe.as_ref().is_some_and(|e| live.iter().any(|(_, p)| p == e));
-        let dir = self.dir.as_ref().is_some_and(|d| live.iter().any(|(_, p)| p.starts_with(d.as_str())));
-        (exe || dir, if self.exe.is_some() { exe } else { dir })
-    }
-    fn pids<'a>(&'a self, live: &'a [(u32, String)]) -> impl Iterator<Item = u32> + 'a {
-        live.iter().filter(|(_, p)| match &self.exe { Some(e) => p == e, None => self.dir.as_ref().is_some_and(|d| p.starts_with(d.as_str())) }).map(|(pid, _)| *pid)
+    /// Is the game running?
+    fn look(&mut self, live: &[win::Proc]) -> bool {
+        let here = |p: &win::Proc| self.dir.as_ref().is_some_and(|d| p.path.starts_with(d.as_str()));
+        let Some(exe) = &self.exe else {
+            self.pids = live.iter().filter(|p| here(p)).map(|p| p.pid).collect();
+            return !self.pids.is_empty();
+        };
+        let mut now: Vec<u32> = live.iter().filter(|p| p.path == *exe || (here(p) && self.pids.contains(&p.pid))).map(|p| p.pid).collect();
+        // `pids` also holds what ran at the last look and is gone since: its children are still known by it
+        while let Some(p) = live.iter().find(|p| here(p) && !now.contains(&p.pid) && (now.contains(&p.parent) || self.pids.contains(&p.parent))) {
+            now.push(p.pid);
+        }
+        self.pids = now;
+        !self.pids.is_empty()
     }
     /// The game still runs: adds the time since the last look, `cap` seconds at most.
-    fn advance(&mut self, c: Clock, counts: bool, cap: u64, day: &str) {
+    fn advance(&mut self, c: Clock, cap: u64, day: &str) {
         let dt = c.awake.saturating_sub(self.awake).min(c.wall.saturating_sub(self.seen)).min(cap);
-        if counts && dt > 0 {
+        if dt > 0 {
             self.secs += dt;
             *self.days.entry(day.into()).or_default() += dt;
         }
@@ -143,7 +152,7 @@ pub fn watch(app: AppHandle) {
             let changed = tick(&app);
             if changed || (saved.elapsed() >= SAVE_EVERY && playing()) {
                 let active = STATE.lock().unwrap().active.clone();
-                crate::save(&file(&app), &active);
+                let _ = crate::save(&file(&app), &active);
                 saved = Instant::now();
             }
         }
@@ -157,15 +166,15 @@ fn resume(app: &AppHandle) {
     }
     let (live, c, day) = (win::processes(), Clock::now(), activity::today());
     for mut s in old {
-        let (running, counts) = s.running(&live);
-        let oldest = s.pids(&live).filter_map(win::started).filter_map(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).min();
+        let running = s.look(&live);
+        let oldest = s.pids.iter().copied().filter_map(win::started).filter_map(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).min();
         if s.game_mode {
             crate::GAME_SESSIONS.start(); // Lookout already knows: nothing is sent
             crate::GAME_SESSIONS.seen();
         }
         match left_over(&s, c, running, oldest) {
             Left::Same => {
-                s.advance(c, counts, u64::MAX, &day);
+                s.advance(c, u64::MAX, &day);
                 STATE.lock().unwrap().active.push(s);
             }
             Left::Other => {
@@ -177,7 +186,7 @@ fn resume(app: &AppHandle) {
         }
     }
     let active = STATE.lock().unwrap().active.clone();
-    crate::save(&file(app), &active);
+    let _ = crate::save(&file(app), &active);
 }
 
 /// One look at the processes. True if a session started or ended.
@@ -193,7 +202,7 @@ fn tick(app: &AppHandle) -> bool {
     {
         let mut st = STATE.lock().unwrap();
         for mut p in std::mem::take(&mut st.pending) {
-            let on = p.s.running(&live).0;
+            let on = p.s.look(&live);
             if on && !p.glimpsed {
                 p.s.seen = c.wall;
                 p.s.awake = c.awake;
@@ -213,10 +222,9 @@ fn tick(app: &AppHandle) -> bool {
             }
         }
         for mut s in std::mem::take(&mut st.active) {
-            let (running, counts) = s.running(&live);
-            if running {
+            if s.look(&live) {
                 // a longer gap than a few ticks means the PC slept (whatever kind of sleep)
-                s.advance(c, counts, 60, &day);
+                s.advance(c, 60, &day);
                 st.active.push(s);
             } else {
                 ended.push(s);
@@ -224,8 +232,9 @@ fn tick(app: &AppHandle) -> bool {
         }
         for (id, exe) in customs {
             let known = st.active.iter().chain(&begun).any(|s| s.id == id);
-            if !known && live.iter().any(|(_, p)| *p == exe) {
-                begun.push(Session { id, exe: Some(exe), count: true, seen: c.wall, awake: c.awake, ..Default::default() });
+            let mut s = Session { id, dir: std::path::Path::new(&exe).parent().map(|d| folder(&d.to_string_lossy())), exe: Some(exe), count: true, seen: c.wall, awake: c.awake, ..Default::default() };
+            if !known && s.look(&live) {
+                begun.push(s);
             }
         }
         st.active.extend(begun.iter().cloned());
@@ -258,7 +267,7 @@ fn started(app: &AppHandle, id: &str) {
         }
         lib.clone()
     };
-    crate::save(&st.dir.join("library.json"), &l);
+    crate::save_lib(&st, &l);
     let _ = app.emit("library", &l);
     crate::refresh_tray(app);
     crate::window::game_started(app);
@@ -289,9 +298,7 @@ fn finish(app: &AppHandle, s: Session) {
     end_game_mode(app, &s);
     let mins = (s.secs + 30) / 60;
     if s.count && mins > 0 {
-        let mut t = st.tracked.lock().unwrap();
-        *t.entry(s.id.clone()).or_insert(0) += mins;
-        crate::save(&st.dir.join("tracked.json"), &*t);
+        let _ = st.tracked.edit(|t| *t.entry(s.id.clone()).or_insert(0) += mins);
     }
     activity::add_session(&st.dir, &s.id, &s.days);
     let l = {
@@ -305,7 +312,7 @@ fn finish(app: &AppHandle, s: Session) {
         }
         lib.clone()
     };
-    crate::save(&st.dir.join("library.json"), &l);
+    crate::save_lib(&st, &l);
     let _ = app.emit("library", &l);
     if !playing() {
         crate::window::game_ended(app);
@@ -314,9 +321,8 @@ fn finish(app: &AppHandle, s: Session) {
         if let Some(g) = l.into_iter().find(|g| g.id == s.id) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok((n, _)) = crate::backup_game(&app, &g).await {
-                    let fr = crate::user(&app.state::<AppState>()).lang == "fr";
-                    crate::notify(&app, &g.name, &if fr { format!("Sauvegarde : {n} fichier(s)") } else { format!("Backup: {n} file(s)") });
+                if let Ok(s) = crate::backup_game(&app, &g).await {
+                    crate::notify(&app, &g.name, &s.short());
                 }
             });
         }
@@ -334,17 +340,14 @@ mod tests {
     #[test]
     fn sleep_is_not_counted() {
         let mut a = s();
-        a.advance(Clock { wall: 1015, awake: 515 }, true, 60, "d1");
+        a.advance(Clock { wall: 1015, awake: 515 }, 60, "d1");
         // two hours asleep: the awake clock did not move
-        a.advance(Clock { wall: 8230, awake: 530 }, true, 60, "d1");
+        a.advance(Clock { wall: 8230, awake: 530 }, 60, "d1");
         // a sleep the awake clock does not see (modern standby): one tick at most
-        a.advance(Clock { wall: 15430, awake: 7730 }, true, 60, "d2");
+        a.advance(Clock { wall: 15430, awake: 7730 }, 60, "d2");
         assert_eq!(a.secs, 15 + 15 + 60);
         assert_eq!(a.days["d1"], 30);
         assert_eq!(a.days["d2"], 60);
-        // alive, but not the process that counts
-        a.advance(Clock { wall: 15445, awake: 7745 }, false, 60, "d2");
-        assert_eq!((a.secs, a.seen), (90, 15445));
     }
 
     #[test]
@@ -356,18 +359,29 @@ mod tests {
         assert_eq!(left_over(&a, Clock { wall: 1600, awake: 40 }, true, Some(1590)), Left::Other); // PC restarted
         assert_eq!(left_over(&a, later, false, None), Left::Gone);
         let mut b = a.clone();
-        b.advance(later, true, u64::MAX, "d");
+        b.advance(later, u64::MAX, "d");
         assert_eq!(b.secs, 600); // the time without Ultimate counts
     }
 
     #[test]
     fn which_process_is_the_game() {
-        let live = vec![(1, r"d:\jeux\a\launcher.exe".to_string()), (2, r"d:\jeux\ab\x.exe".to_string())];
+        let p = |pid, parent, path: &str| win::Proc { pid, parent, path: path.into() };
+        let live = vec![p(1, 0, r"d:\jeux\a\launcher.exe"), p(2, 0, r"d:\jeux\ab\x.exe")];
+        // from a store: anything in its own folder
         let mut a = Session { dir: Some(folder(r"D:\Jeux\A")), ..s() };
-        assert_eq!(a.running(&live), (true, true));
-        a.exe = Some(r"d:\jeux\a\game.exe".into());
-        assert_eq!(a.running(&live), (true, false)); // alive through its folder, time not counted
-        a.dir = Some(folder(r"D:\Jeux\c"));
-        assert_eq!(a.running(&live), (false, false));
+        assert!(a.look(&live) && a.pids == [1]);
+        // added by hand: another program of the same folder is not the game
+        let hand = |exe: &str, dir: &str| Session { exe: Some(exe.into()), dir: Some(folder(dir)), ..s() };
+        assert!(!hand(r"d:\jeux\a\game.exe", r"D:\Jeux\a").look(&live));
+        // a launcher that closes once the game runs: the game is still followed, and its children
+        let mut b = hand(r"d:\jeux\a\launcher.exe", r"D:\Jeux\a");
+        assert!(b.look(&live));
+        assert!(b.look(&[p(5, 1, r"d:\jeux\a\bin\game.exe"), p(6, 1, r"c:\web\browser.exe"), p(7, 3, r"d:\jeux\a\other.exe")]));
+        assert_eq!(b.pids, [5], "not the web page it opened, nor a program started by hand");
+        assert!(b.look(&[p(8, 5, r"d:\jeux\a\bin\render.exe")]));
+        assert!(!b.look(&[p(7, 3, r"d:\jeux\a\other.exe")]));
+        // the launcher closed before the first look: known from the launch itself
+        let mut c = Session { pids: vec![1], ..hand(r"d:\jeux\a\launcher.exe", r"D:\Jeux\a") };
+        assert!(c.look(&[p(5, 1, r"d:\jeux\a\bin\game.exe")]));
     }
 }

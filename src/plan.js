@@ -6,9 +6,10 @@ export const STARTED = 60; // minutes: under this, a game without a status is st
 /** Status wanted by a view: one of STATUSES, or 'backlog' = no status and not really started. */
 export const matchStatus = (want, st, g) => (!want ? true : want === 'backlog' ? !st && g.playtimeMin < STARTED : st === want);
 
+const story = (h) => (h && !h.err ? h.main || h.plus || h.full : 0);
 /** Hours left in the story, from the average durations. null: unknown (or nothing to finish). */
 export function left(g, h, st) {
-  const ref = h && !h.err ? h.main || h.plus || h.full : 0;
+  const ref = story(h);
   if (!ref || st === 'endless') return null;
   // past the average and still not finished: about a tenth left
   return Math.max(ref - g.playtimeMin / 60, ref * 0.1);
@@ -47,7 +48,8 @@ const LONG = ['RPG', 'Monde ouvert', 'Stratégie', 'Survie', 'Construction', 'Si
  */
 export function fits(g, h, st, min) {
   const l = left(g, h, st);
-  if (l !== null && l * 60 <= min) return { score: 3, why: 'finish', left: l };
+  // far past the average, the story says nothing any more (online games, replays): never "nearly finished"
+  if (l !== null && g.playtimeMin / 60 <= story(h) * 1.25 && l * 60 <= min) return { score: 3, why: 'finish', left: l };
   const has = (list) => g.tags.find((t) => list.includes(t));
   if (min <= 60) { const t = has(SHORT); return t && !has(['RPG', 'Stratégie']) ? { score: 2, why: 'short', tag: t } : null; }
   if (min >= 180) { const t = has(LONG); return t ? { score: 2, why: 'long', tag: t } : null; }

@@ -46,7 +46,7 @@ async fn prices(c: &Client, ids: &[u32]) -> Vec<Deal> {
     for chunk in ids.chunks(100) {
         let req = json!({
             "ids": chunk.iter().map(|i| json!({ "appid": i })).collect::<Vec<_>>(),
-            "context": { "language": crate::accounts::steam_lang(), "country_code": "FR" },
+            "context": { "language": crate::accounts::steam_lang(), "country_code": crate::accounts::region() },
             "data_request": { "include_assets": true, "include_all_purchase_options": true }
         });
         let Ok(r) = c.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/").query(&[("input_json", req.to_string())]).send().await else { continue };
@@ -81,7 +81,7 @@ pub async fn wishlist(c: &Client, key: &str, sid: u64) -> Result<Vec<Deal>, Stri
 
 /// Paid Steam games currently free to keep (100 % off).
 pub async fn steam_free(c: &Client) -> Vec<Deal> {
-    let url = format!("https://store.steampowered.com/search/results/?maxprice=free&specials=1&json=1&cc=FR&l={}", crate::accounts::steam_lang());
+    let url = format!("https://store.steampowered.com/search/results/?maxprice=free&specials=1&json=1&cc={}&l={}", crate::accounts::region(), crate::accounts::steam_lang());
     let Some(j) = get(c, &url).await else { return vec![] };
     let ids: Vec<u32> = j.get("items").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| {
         let logo = i.get("logo")?.as_str()?;
@@ -110,7 +110,7 @@ pub struct GogFree { title: String, image: String, url: String }
 /// GOG giveaways / games at 100 % off.
 pub async fn gog_free(c: &Client) -> Vec<GogFree> {
     let (locale, web) = if crate::accounts::fr() { ("fr-FR", "fr") } else { ("en-US", "en") };
-    let url = format!("https://catalog.gog.com/v1/catalog?limit=24&price=between:0,0&discounted=eq:true&productType=in:game,pack,dlc&countryCode=FR&locale={locale}&currencyCode=EUR");
+    let url = format!("https://catalog.gog.com/v1/catalog?limit=24&price=between:0,0&discounted=eq:true&productType=in:game,pack,dlc&countryCode={}&locale={locale}&currencyCode=EUR", crate::accounts::region());
     let Some(j) = get(c, &url).await else { return vec![] };
     j.get("products").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|p| {
         Some(GogFree {

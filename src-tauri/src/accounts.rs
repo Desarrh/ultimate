@@ -28,13 +28,31 @@ pub fn secret(k: &str) -> Option<String> {
     }
     entry(k)?.get_password().ok().filter(|s| !s.is_empty())
 }
-pub fn set_secret(k: &str, v: &str) {
+/// Empty: forgets it. The vault may refuse: a key that is not kept must not look accepted.
+pub fn set_secret(k: &str, v: &str) -> Result<(), String> {
     if crate::vigie::sandbox().is_some() {
-        return;
+        return Ok(());
     }
-    if let Some(e) = entry(k) {
-        let _ = if v.is_empty() { e.delete_credential() } else { e.set_password(v) };
+    let r = keyring::Entry::new(SERVICE, k).and_then(|e| if v.is_empty() { e.delete_credential() } else { e.set_password(v) });
+    match r {
+        Err(keyring::Error::NoEntry) | Ok(()) => Ok(()),
+        Err(e) => Err(if fr() { format!("Le coffre de Windows refuse d'enregistrer : {e}") } else { format!("The Windows vault refuses to save: {e}") }),
     }
+}
+
+/// Country for the stores (prices, currency), as set in Windows: "FR", "US"…
+pub fn region() -> &'static str {
+    static R: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        let mut b = [0u16; 16];
+        // SAFETY: the buffer and its length match; the returned length includes the final NUL
+        let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultGeoName(b.as_mut_ptr(), b.len() as i32) };
+        country(&String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]), fr())
+    })
+}
+/// Windows may also answer with a UN number ("001", the world): then the language decides.
+fn country(geo: &str, fr: bool) -> String {
+    if geo.len() == 2 && geo.bytes().all(|c| c.is_ascii_uppercase()) { geo.into() } else if fr { "FR".into() } else { "US".into() }
 }
 
 // ---------- Steam ----------
@@ -57,6 +75,19 @@ pub struct AchList {
     pub list: Vec<Ach>,
     /// why the list is empty / partial
     pub note: Option<String>,
+    /// false: what the player unlocked did not come (network, private profile…), so `unlocked` means nothing
+    pub ok: bool,
+}
+impl AchList {
+    pub fn none(note: &str) -> Self {
+        AchList { unlocked: 0, total: 0, list: vec![], note: Some(note.into()), ok: false }
+    }
+}
+
+/// The player's part of Steam's answer: name -> (unlocked, when). None: Steam did not say.
+fn steam_mine(player: Option<&Value>) -> Option<HashMap<String, (bool, u64)>> {
+    let a = player?.pointer("/playerstats/achievements")?.as_array()?;
+    Some(a.iter().filter_map(|x| Some((x.get("apiname")?.as_str()?.to_string(), (x.get("achieved")?.as_u64()? == 1, x.get("unlocktime").and_then(|v| v.as_u64()).unwrap_or(0))))).collect())
 }
 
 async fn json_get(c: &Client, url: &str) -> Option<Value> {
@@ -79,17 +110,15 @@ pub async fn steam_owned(c: &Client, key: &str, sid: u64) -> Option<HashMap<u32,
 }
 
 pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> AchList {
-    let empty = |n: &str| AchList { unlocked: 0, total: 0, list: vec![], note: Some(n.into()) };
     let schema = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={key}&appid={appid}&l={}", steam_lang())).await;
     let defs = schema.as_ref().and_then(|s| s.pointer("/game/availableGameStats/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if defs.is_empty() {
-        return empty("Aucun");
+        return AchList::none("Aucun");
     }
     let player = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key={key}&steamid={sid}&appid={appid}")).await;
-    let mine: HashMap<String, (bool, u64)> = player.as_ref()
-        .and_then(|p| p.pointer("/playerstats/achievements")).and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| Some((x.get("apiname")?.as_str()?.to_string(), (x.get("achieved")?.as_u64()? == 1, x.get("unlocktime").and_then(|v| v.as_u64()).unwrap_or(0))))).collect())
-        .unwrap_or_default();
+    let mine = steam_mine(player.as_ref());
+    let ok = mine.is_some();
+    let mine = mine.unwrap_or_default();
     let private = player.as_ref().and_then(|p| p.pointer("/playerstats/success")).and_then(|v| v.as_bool()) == Some(false);
     let rare: HashMap<String, f64> = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}")).await
         .and_then(|j| j.pointer("/achievementpercentages/achievements").and_then(|v| v.as_array()).cloned())
@@ -115,7 +144,8 @@ pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> 
         unlocked,
         total: list.len(),
         list,
-        note: private.then(|| "Profil Steam privé".into()),
+        note: if private { Some("Profil Steam privé".into()) } else { (!ok).then(|| "Steam ne répond pas".into()) },
+        ok,
     }
 }
 
@@ -132,11 +162,11 @@ async fn epic_token(c: &Client, form: &[(&str, &str)]) -> Result<String, String>
     let refresh = s("refresh_token").unwrap_or_default();
     let account = s("account_id").unwrap_or_default();
     let name = s("displayName").unwrap_or_default();
-    set_secret("epic_refresh", &refresh);
-    set_secret("epic_account", &account);
-    set_secret("epic_name", &name);
     let secs = j.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(7200);
-    *EPIC.lock().unwrap() = Some(EpicSession { access, account, until: Instant::now() + Duration::from_secs(secs.saturating_sub(120)) });
+    *EPIC.lock().unwrap() = Some(EpicSession { access, account: account.clone(), until: Instant::now() + Duration::from_secs(secs.saturating_sub(120)) });
+    set_secret("epic_refresh", &refresh)?;
+    set_secret("epic_account", &account)?;
+    set_secret("epic_name", &name)?;
     Ok(name)
 }
 
@@ -155,11 +185,9 @@ pub async fn epic_connect(c: &Client, input: &str) -> Result<String, String> {
     epic_token(c, &[("grant_type", "authorization_code"), ("code", &code), ("token_type", "eg1")]).await
 }
 
-pub fn epic_disconnect() {
-    for k in ["epic_refresh", "epic_account", "epic_name"] {
-        set_secret(k, "");
-    }
+pub fn epic_disconnect() -> Result<(), String> {
     *EPIC.lock().unwrap() = None;
+    ["epic_refresh", "epic_account", "epic_name"].iter().try_for_each(|k| set_secret(k, ""))
 }
 
 async fn epic_session(c: &Client) -> Option<(String, String)> {
@@ -197,14 +225,15 @@ pub async fn epic_achievements(c: &Client, ns: &str) -> AchList {
     let defs = gql(c, DEFS, json!({ "sandboxId": ns, "locale": if fr() { "fr" } else { "en" } }), None).await;
     let items = defs.as_ref().and_then(|d| d.pointer("/data/Achievement/productAchievementsRecordBySandbox/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if items.is_empty() {
-        return AchList { unlocked: 0, total: 0, list: vec![], note: Some("Aucun".into()) };
+        return AchList::none("Aucun");
     }
-    let mut note = None;
+    let mut note = Some("Epic ne répond pas".to_string());
     let mut mine: HashMap<String, u64> = HashMap::new();
     match epic_session(c).await {
         Some((tok, acc)) => {
             let r = gql(c, MINE, json!({ "epicAccountId": acc, "sandboxId": ns }), Some(&tok)).await;
             if let Some(recs) = r.as_ref().and_then(|r| r.pointer("/data/PlayerAchievement/playerAchievementGameRecordsBySandbox/records")).and_then(|v| v.as_array()) {
+                note = None;
                 for rec in recs {
                     for pa in rec.get("playerAchievements").and_then(|v| v.as_array()).into_iter().flatten() {
                         let p = pa.get("playerAchievement").unwrap_or(pa);
@@ -236,7 +265,7 @@ pub async fn epic_achievements(c: &Client, ns: &str) -> AchList {
         })
     }).collect();
     let unlocked = list.iter().filter(|a| a.unlocked).count();
-    AchList { unlocked, total: list.len(), list, note }
+    AchList { unlocked, total: list.len(), list, ok: note.is_none(), note }
 }
 
 /// "2024-03-14T16:04:09.948Z" -> unix seconds (UTC)
@@ -259,6 +288,19 @@ mod tests {
         assert_eq!(iso_to_unix("1970-01-01T00:00:00.000Z"), 0);
         assert_eq!(iso_to_unix("2024-03-14T16:04:09.948Z"), 1710432249);
         assert_eq!(iso_to_unix(""), 0);
+    }
+    #[test]
+    fn a_silent_steam_is_not_zero_achievements() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        assert!(steam_mine(None).is_none(), "no network, or an error page");
+        assert!(steam_mine(Some(&v(r#"{"playerstats":{"error":"Profile is not public","success":false}}"#))).is_none());
+        let m = steam_mine(Some(&v(r#"{"playerstats":{"success":true,"achievements":[{"apiname":"A","achieved":1,"unlocktime":5},{"apiname":"B","achieved":0}]}}"#))).unwrap();
+        assert_eq!((m["A"], m["B"]), ((true, 5), (false, 0)));
+    }
+    #[test]
+    fn country_of_the_stores() {
+        assert_eq!(country("CH", true), "CH");
+        assert_eq!((country("001", true), country("", false)), ("FR".into(), "US".into()));
     }
     #[test]
     fn epic_code_from_page_or_bare() {
