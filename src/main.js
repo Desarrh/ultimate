@@ -1556,7 +1556,7 @@ document.addEventListener('click', async (e) => {
     case 'tune-apply': tuneWrite(g, false); return;
     case 'tune-restore': tuneWrite(g, true); return;
     case 'tab': S.tab = v; S.menu = null; if (v === 'shots') ensureShots(g); if (v === 'tune') ensureTune(g); renderGame(); $('#panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      if (v === 'memo') setTimeout(() => $('#memo-ta')?.focus(), 350); return;
+      if (v === 'memo') $('#memo-ta')?.focus({ preventScroll: true }); return; // at once: the first letters typed count
     case 'achf': S.achF = v; S.achShow = 9; renderGame(); return;
     case 'achmore': S.achShow += 30; renderGame(); return;
     case 'reach': S.menu = null; ensureAch(g, true); renderGame(); return;
