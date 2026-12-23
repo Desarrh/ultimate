@@ -9,7 +9,7 @@
 use crate::{activity, win, AppState};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::{Condvar, Mutex}, time::{Duration, Instant, UNIX_EPOCH}};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 /// Nothing seen this long after a launch: tell the user (they may still have to answer their store).
 const WARN: Duration = Duration::from_secs(20);
@@ -103,6 +103,11 @@ pub fn any() -> bool {
     let s = STATE.lock().unwrap();
     !s.pending.is_empty() || !s.active.is_empty()
 }
+/// Is this very game running or about to?
+pub fn runs(id: &str) -> bool {
+    let s = STATE.lock().unwrap();
+    s.pending.iter().any(|p| p.s.id == id) || s.active.iter().any(|a| a.id == id)
+}
 pub fn playing() -> bool {
     !STATE.lock().unwrap().active.is_empty()
 }
@@ -189,11 +194,30 @@ fn resume(app: &AppHandle) {
     let _ = crate::save(&file(app), &active);
 }
 
+/// Games started without Ultimate: hand-added ones, the one Steam says is running, and those of Epic and GOG
+/// (their folder tells). Never a program or a demo: some stay open all day.
+fn outside(app: &AppHandle) -> Vec<Session> {
+    let st = app.state::<AppState>();
+    let steam = crate::scan::steam_running();
+    let mut l: Vec<Session> = crate::customs(&st).into_iter().filter(|c| c.exe.to_lowercase().ends_with(".exe")).map(|c| {
+        let exe = c.exe.to_lowercase();
+        Session { id: c.id, dir: std::path::Path::new(&exe).parent().map(|d| folder(&d.to_string_lossy())), exe: Some(exe), count: true, ..Default::default() }
+    }).collect();
+    l.extend(st.lib.lock().unwrap().iter().filter(|g| is_game(g) && match g.source.as_str() {
+        "steam" => steam.is_some() && g.steam_appid == steam,
+        "epic" | "gog" => g.installed,
+        _ => false,
+    }).filter_map(|g| Some(Session { id: g.id.clone(), dir: Some(folder(g.install_path.as_deref().filter(|d| !d.is_empty())?)), count: g.source != "steam", ..Default::default() })));
+    l
+}
+fn is_game(g: &crate::Game) -> bool {
+    g.enriched && !g.tags.iter().any(|t| ["Logiciel", "Démo", "Extra"].contains(&t.as_str()))
+}
+
 /// One look at the processes. True if a session started or ended.
 fn tick(app: &AppHandle) -> bool {
-    let customs: Vec<(String, String)> = crate::customs(&app.state::<AppState>()).into_iter()
-        .filter(|c| c.exe.to_lowercase().ends_with(".exe")).map(|c| (c.id, c.exe.to_lowercase())).collect();
-    if customs.is_empty() && !any() {
+    let outside = outside(app);
+    if outside.is_empty() && !any() {
         return false;
     }
     let live = win::processes(); // also sees games started as admin
@@ -230,9 +254,9 @@ fn tick(app: &AppHandle) -> bool {
                 ended.push(s);
             }
         }
-        for (id, exe) in customs {
-            let known = st.active.iter().chain(&begun).any(|s| s.id == id);
-            let mut s = Session { id, dir: std::path::Path::new(&exe).parent().map(|d| folder(&d.to_string_lossy())), exe: Some(exe), count: true, seen: c.wall, awake: c.awake, ..Default::default() };
+        for mut s in outside {
+            let known = st.active.iter().chain(&begun).any(|x| x.id == s.id) || st.pending.iter().any(|p| p.s.id == s.id);
+            (s.seen, s.awake) = (c.wall, c.awake);
             if !known && s.look(&live) {
                 begun.push(s);
             }
@@ -244,7 +268,9 @@ fn tick(app: &AppHandle) -> bool {
         if s.game_mode {
             crate::GAME_SESSIONS.seen();
         }
-        started(app, &s.id);
+        // already running for a while when Ultimate opened: the window the user just asked for stays
+        let old = s.pids.iter().copied().filter_map(win::started).min().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(90));
+        started(app, &s.id, !old);
     }
     for (id, direct) in slow {
         not_started(app, &id, direct);
@@ -258,7 +284,7 @@ fn tick(app: &AppHandle) -> bool {
     changed
 }
 
-fn started(app: &AppHandle, id: &str) {
+fn started(app: &AppHandle, id: &str, fresh: bool) {
     let st = app.state::<AppState>();
     let l = {
         let mut lib = st.lib.lock().unwrap();
@@ -268,9 +294,11 @@ fn started(app: &AppHandle, id: &str) {
         lib.clone()
     };
     crate::save_lib(&st, &l);
-    let _ = app.emit("library", &l);
+    crate::emit_games(app, |g| g.id == id);
     crate::refresh_tray(app);
-    crate::window::game_started(app);
+    if fresh {
+        crate::window::game_started(app);
+    }
 }
 
 fn end_game_mode(app: &AppHandle, s: &Session) {
@@ -313,7 +341,7 @@ fn finish(app: &AppHandle, s: Session) {
         lib.clone()
     };
     crate::save_lib(&st, &l);
-    let _ = app.emit("library", &l);
+    crate::emit_games(app, |g| g.id == s.id);
     if !playing() {
         crate::window::game_ended(app);
     }
@@ -321,7 +349,7 @@ fn finish(app: &AppHandle, s: Session) {
         if let Some(g) = l.into_iter().find(|g| g.id == s.id) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok(s) = crate::backup_game(&app, &g).await {
+                if let Some(s) = crate::backup_game(&app, &g).await.ok().filter(|s| !s.same) {
                     crate::notify(&app, &g.name, &s.short());
                 }
             });

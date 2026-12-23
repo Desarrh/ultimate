@@ -26,7 +26,9 @@ export const user = (o) => ({ collections: [], favorites: [], hidden: [], closeT
  */
 export async function page(dist, d, { rust = {}, width = 1440, height = 900, lang = 'fr', prefs } = {}) {
   d = { memos: {}, achsum: {}, hltb: {}, log: { days: {}, since: {} }, user: user(), ...d };
+  const pic = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   const srv = http.createServer((q, r) => {
+    if (/^img\./.test(q.headers.host)) { r.writeHead(200, { 'Content-Type': 'image/png' }); r.end(pic); return; }
     const f = path.join(dist, new URL(q.url, 'http://x').pathname.replace(/^\/$/, '/index.html'));
     fs.readFile(f, (e, b) => { r.writeHead(e ? 404 : 200, { 'Content-Type': TYPES[path.extname(f)] || 'text/plain' }); r.end(e ? '' : b); });
   });
@@ -51,6 +53,7 @@ export async function page(dist, d, { rust = {}, width = 1440, height = 900, lan
     for (const [k, v] of Object.entries(rust)) R[k] = new Function('a', 'd', v);
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
+      d,
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
       transformCallback: (cb) => { cbs[++n] = cb; return n; }, unregisterCallback() {}, convertFileSrc: (x) => 'http://asset.localhost/' + encodeURIComponent(x),
       invoke: async (c, a) => {

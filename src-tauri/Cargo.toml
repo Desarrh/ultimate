@@ -1,6 +1,6 @@
 [package]
 name = "ultimate"
-version = "0.8.1"
+version = "0.9.0"
 description = "Ultimate"
 authors = ["Desarrh"]
 license = "GPL-3.0-or-later"
@@ -30,7 +30,9 @@ winreg = "0.52"
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Wdk_System_Threading", "Win32_System_Kernel", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev.package."*"]
 opt-level = 2

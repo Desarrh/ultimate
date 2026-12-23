@@ -78,6 +78,8 @@ pub struct AchList {
     /// false: what the player unlocked did not come (network, private profile…), so `unlocked` means nothing
     pub ok: bool,
 }
+/// Note of `AchList` when Steam says nothing about the player, whatever the game.
+pub const PRIVATE: &str = "Profil Steam privé";
 impl AchList {
     pub fn none(note: &str) -> Self {
         AchList { unlocked: 0, total: 0, list: vec![], note: Some(note.into()), ok: false }
@@ -113,7 +115,8 @@ pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> 
     let schema = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={key}&appid={appid}&l={}", steam_lang())).await;
     let defs = schema.as_ref().and_then(|s| s.pointer("/game/availableGameStats/achievements")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if defs.is_empty() {
-        return AchList::none("Aucun");
+        // Steam answered: this game has none
+        return AchList { ok: schema.is_some(), ..AchList::none("Aucun") };
     }
     let player = json_get(c, &format!("https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key={key}&steamid={sid}&appid={appid}")).await;
     let mine = steam_mine(player.as_ref());
@@ -144,7 +147,7 @@ pub async fn steam_achievements(c: &Client, key: &str, sid: u64, appid: u32) -> 
         unlocked,
         total: list.len(),
         list,
-        note: if private { Some("Profil Steam privé".into()) } else { (!ok).then(|| "Steam ne répond pas".into()) },
+        note: if private { Some(PRIVATE.into()) } else { (!ok).then(|| "Steam ne répond pas".into()) },
         ok,
     }
 }

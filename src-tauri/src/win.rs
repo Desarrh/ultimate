@@ -1,10 +1,11 @@
 //! Win32 helpers: elevated launch (UAC) and a process list that also sees elevated processes.
 
-use std::path::Path;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED, FILETIME, INVALID_HANDLE_VALUE};
+use std::{collections::HashMap, path::Path, sync::Mutex};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED, FILETIME, HANDLE};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
-use windows_sys::Win32::System::Threading::{GetProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+use windows_sys::Win32::System::Threading::{GetProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -75,33 +76,70 @@ pub struct Proc {
 /// Every running executable we can name. Unlike sysinfo (which
 /// needs PROCESS_VM_READ), PROCESS_QUERY_LIMITED_INFORMATION also works on elevated processes, so a
 /// game started as admin is still seen by a non-admin Ultimate.
+/// Runs every few seconds: a plain list of ids (a Toolhelp snapshot costs a hundred times more), then the path
+/// and the parent are asked once per process, told apart from a later one with the same id by its start time.
 pub fn processes() -> Vec<Proc> {
-    let mut out = Vec::with_capacity(256);
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return out;
+    static KNOWN: Mutex<Option<HashMap<u32, (u64, Proc)>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap();
+    let mut old = known.take().unwrap_or_default();
+    let mut now = HashMap::with_capacity(old.len() + 16);
+    for pid in ids().into_iter().filter(|p| *p > 4) {
+        // SAFETY: opened for limited information, closed below
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            continue;
         }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(snap, &mut e) != 0;
-        let mut buf = [0u16; 1024];
-        while ok {
-            if e.th32ProcessID > 4 {
-                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-                if !h.is_null() {
-                    let mut len = buf.len() as u32;
-                    if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
-                        out.push(Proc { pid: e.th32ProcessID, parent: e.th32ParentProcessID, path: String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() });
-                    }
-                    CloseHandle(h);
-                }
-            }
-            ok = Process32NextW(snap, &mut e) != 0;
+        let born = born(h).map(|f| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64).unwrap_or(0);
+        let p = old.remove(&pid).filter(|o| o.0 == born && born > 0).map(|o| o.1).or_else(|| Some(Proc { pid, parent: parent_of(h), path: path_of(h)? }));
+        // SAFETY: opened above
+        unsafe { CloseHandle(h) };
+        if let Some(p) = p {
+            now.insert(pid, (born, p));
         }
-        CloseHandle(snap);
     }
+    let out = now.values().map(|x| x.1.clone()).collect();
+    *known = Some(now);
     out
+}
+
+fn ids() -> Vec<u32> {
+    let mut v = vec![0u32; 2048];
+    loop {
+        let (room, mut n) = ((v.len() * 4) as u32, 0);
+        // SAFETY: the buffer and its length match
+        if unsafe { K32EnumProcesses(v.as_mut_ptr(), room, &mut n) } == 0 {
+            return vec![];
+        }
+        if n < room {
+            v.truncate(n as usize / 4);
+            return v;
+        }
+        v.resize(v.len() * 2, 0); // full: maybe more
+    }
+}
+
+fn path_of(h: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: a valid handle, the buffer and its length match
+    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 };
+    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+}
+
+/// 0: unknown.
+fn parent_of(h: HANDLE) -> u32 {
+    let mut i = PROCESS_BASIC_INFORMATION::default();
+    // SAFETY: a valid handle, a structure of the right size
+    let r = unsafe { NtQueryInformationProcess(h, ProcessBasicInformation, (&mut i as *mut PROCESS_BASIC_INFORMATION).cast(), std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32, std::ptr::null_mut()) };
+    if r == 0 { i.InheritedFromUniqueProcessId as u32 } else { 0 }
+}
+
+/// When the process started.
+fn born(h: HANDLE) -> Option<FILETIME> {
+    let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+    // SAFETY: a valid handle, four values written
+    (unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) } != 0).then_some(c)
 }
 
 /// Does Windows see a game, a film or a presentation in full screen? (what its own notifications wait for)
@@ -126,10 +164,9 @@ pub fn started(pid: u32) -> Option<std::time::SystemTime> {
         if h.is_null() {
             return None;
         }
-        let (mut c, mut x, mut k, mut u): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
-        let ok = GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u) != 0;
+        let t = born(h).map(filetime);
         CloseHandle(h);
-        ok.then(|| filetime(c))
+        t
     }
 }
 
@@ -157,6 +194,18 @@ pub fn kill_older(exe: &std::path::Path, before: std::time::SystemTime) -> usize
 
 #[cfg(test)]
 mod tests {
+    /// Cost of a look at the processes, first one (every path asked) then the next ones.
+    /// `cargo test --release look_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn look_cost() {
+        let t = |f: &dyn Fn() -> usize| { let t = std::time::Instant::now(); let n = f(); (n, t.elapsed().as_secs_f64() * 1000.0) };
+        let (n, first) = t(&|| super::processes().len());
+        let mut l: Vec<f64> = (0..30).map(|_| t(&|| super::processes().len()).1).collect();
+        l.sort_by(f64::total_cmp);
+        println!("{n} processes: {first:.1} ms, then {:.1} ms (at best {:.1})", l[15], l[0]);
+    }
+
     #[test]
     fn sees_itself() {
         let me = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();

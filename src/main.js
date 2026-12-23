@@ -97,10 +97,13 @@ const icon = {
 // ---------- the same game on several stores: one entry (copies.js), its data found whatever the copy ----------
 let BY = new Map(); // id of any copy -> the game shown
 function regroup() {
-  const apart = new Set(S.user.splitCopies || []);
+  const apart = new Set(S.user.splitCopies || []), own = S.user.covers || {};
+  // pictures chosen by hand; the store's own one is kept aside
+  S.raw = S.raw.map((g) => (own[g.id] ? { ...g, art0: g.art0 !== undefined ? g.art0 : g.cover, cover: own[g.id] } : g.art0 !== undefined ? { ...g, cover: g.art0, art0: undefined } : g));
   S.games = groupCopies(S.raw, { skip: (g) => apart.has(g.id) || !isGame(g), pref: S.user.prefCopies });
   BY = new Map(S.raw.map((g) => [g.id, g]));
   for (const g of S.games) for (const c of g.copies || [g]) BY.set(c.id, g);
+  for (const g of S.games) { const c = g.copies?.find((x) => own[x.id]); if (c) g.cover = c.cover; }
   if (S.sel) S.sel = BY.get(S.sel)?.id || S.sel;
 }
 const byId = (id) => BY.get(id);
@@ -276,10 +279,13 @@ function devPrompt(st) {
 
 const saveUser = () => { S.homeDirty = true; return invoke('set_user', { u: S.user }).catch((e) => toast(String(e))); };
 
-function toast(msg, ms = 3200) {
+/** `undo`: what the "Undo" button of the message does. */
+function toast(msg, ms = 3200, undo = null) {
   const t = $('#toast');
-  t.className = 'solid on';
-  t.innerHTML = `<span class="dot"></span>${esc(msg)}`;
+  if (undo) ms = Math.max(ms, 8000);
+  toast.undo = undo;
+  t.className = `solid on${undo ? ' act' : ''}`;
+  t.innerHTML = `<span class="dot"></span>${esc(msg)}${undo ? `<button class="alink" data-act="undo">${esc(T('Annuler', 'Undo'))}</button>` : ''}`;
   clearTimeout(toast.t);
   toast.t = setTimeout(() => (t.className = 'solid'), ms);
 }
@@ -467,7 +473,7 @@ function paintGrid(force) {
   const top = host.getBoundingClientRect().top + scrollY;
   const rows = Math.ceil(VG.list.length / VG.cols);
   const first = Math.max(0, Math.floor((scrollY - top) / VG.rowH) - 2);
-  const last = Math.min(rows, Math.ceil((scrollY + innerHeight - top) / VG.rowH) + 2);
+  const last = Math.max(0, Math.min(rows, Math.ceil((scrollY + innerHeight - top) / VG.rowH) + 2)); // 0: the grid is still below the window
   if (!force && first === VG.first && last === VG.last) return;
   VG.first = first; VG.last = last;
   const items = VG.list.slice(first * VG.cols, last * VG.cols);
@@ -495,8 +501,10 @@ function inCol(g, c) {
   return g.tags.includes(c);
 }
 
+const byRecent = (a, b) => b.lastPlayed - a.lastPlayed || b.playtimeMin - a.playtimeMin;
+const byName = new Intl.Collator(LOCALE).compare;
 function collections() {
-  const pool = shelf().filter((g) => !isHidden(g) && !isExtra(g));
+  const pool = shelf().filter((g) => !isHidden(g) && !isExtra(g)).sort(byRecent); // sorted once for all of them
   const base = pool.filter((g) => (!isSoft(g) || S.showSoft) && !isDemo(g));
   const counts = {};
   base.forEach((g) => g.tags.forEach((t) => (counts[t] = (counts[t] || 0) + 1)));
@@ -512,11 +520,16 @@ function collections() {
   Object.entries(counts).filter(([t, n]) => n >= 2 && t !== 'Logiciel' && t !== 'Démo').sort((a, b) => b[1] - a[1]).slice(0, 14).forEach(([t]) => list.push(t));
   if (pool.some(isDemo)) list.push('Démo');
   if (S.user.hidden.length) list.push('Masqués');
-  const rank = (a, b) => b.lastPlayed - a.lastPlayed || b.playtimeMin - a.playtimeMin;
   return list.map((c) => {
-    const src = c === 'Logiciel' ? pool.filter(isSoft) : c === 'Démo' ? pool.filter(isDemo) : c === 'Masqués' ? S.games.filter(isHidden) : base;
-    const inside = src.filter((g) => inCol(g, c)).sort(rank);
-    return { c, n: inside.length, art: inside.filter((g) => g.cover).slice(0, 3) };
+    const src = c === 'Logiciel' ? pool.filter(isSoft) : c === 'Démo' ? pool.filter(isDemo) : c === 'Masqués' ? S.games.filter(isHidden).sort(byRecent) : base;
+    const known = c === 'Tout' ? base.length : base === src ? counts[c] : undefined; // genres are counted already
+    const art = []; let n = 0;
+    for (const g of src) {
+      if (art.length === 3 && known !== undefined) break;
+      if (!inCol(g, c)) continue;
+      n++; if (g.cover && art.length < 3) art.push(g);
+    }
+    return { c, n: known ?? n, art };
   });
 }
 
@@ -525,9 +538,9 @@ function filtered() {
   const l = visible().filter((g) => inCol(g, S.col));
   if (q) return ranked(l, q); // best match first: Enter launches it
   const by = {
-    recent: (a, b) => b.lastPlayed - a.lastPlayed || b.playtimeMin - a.playtimeMin || a.name.localeCompare(b.name, LOCALE),
+    recent: (a, b) => byRecent(a, b) || byName(a.name, b.name),
     hours: (a, b) => b.playtimeMin - a.playtimeMin,
-    az: (a, b) => a.name.localeCompare(b.name, LOCALE),
+    az: (a, b) => byName(a.name, b.name),
     pct: (a, b) => (pct(b.id) ?? -1) - (pct(a.id) ?? -1),
     rating: (a, b) => (rating(b.id)?.stars || 0) - (rating(a.id)?.stars || 0) || b.playtimeMin - a.playtimeMin,
     size: (a, b) => b.size - a.size,
@@ -587,13 +600,50 @@ function optsSlot() {
   const sm = $('#status-menu'); if (!sm) return;
   $('[data-menu="status"]')?.setAttribute('aria-expanded', String(S.menu === 'status'));
   sm.innerHTML = S.menu === 'status' ? `<div class="menu solid" role="menu" style="left:0;top:72px">
-    ${STATUSES.map((k) => `<button class="mi" role="menuitemradio" aria-checked="${stat(g) === k}" data-act="status" data-v="${k}"><span class="cdot" style="background:${ST[k][1]}"></span>${esc(ST[k][0])}${stat(g) === k ? icon.check : ''}</button>`).join('')}
-    ${stat(g) ? `<div class="sep"></div><button class="mi" data-act="status" data-v="">${esc(T('Aucun statut', 'No status'))}</button>` : ''}
-    <div class="sep"></div><button class="mi" data-act="q-tog">${inQueue(g) ? esc(T('Retirer de la file', 'Remove from queue')) : esc(T('Ajouter à la file', 'Add to queue'))}</button>
+    ${statusItems(g)}
+    <div class="sep"></div>${queueItem(g)}
   </div>` : '';
 }
+const statusItems = (g) => `${STATUSES.map((k) => `<button class="mi" role="menuitemradio" aria-checked="${stat(g) === k}" data-act="status" data-v="${k}"><span class="cdot" style="background:${ST[k][1]}"></span>${esc(ST[k][0])}${stat(g) === k ? icon.check : ''}</button>`).join('')}
+    ${stat(g) ? `<div class="sep"></div><button class="mi" data-act="status" data-v="">${esc(T('Aucun statut', 'No status'))}</button>` : ''}`;
+const queueItem = (g) => `<button class="mi" data-act="q-tog">${inQueue(g) ? esc(T('Retirer de la file', 'Remove from queue')) : esc(T('Ajouter à la file', 'Add to queue'))}</button>`;
+/** The user's collections, in as many columns as it takes: a menu never scrolls. */
+const colItems = (g) => {
+  const l = S.user.collections, rows = Math.max(4, Math.floor((innerHeight - 110) / 44));
+  return `${l.length ? `<div class="micols" style="grid-template-rows:repeat(${Math.min(l.length, rows)},auto)">${l.map((c) => { const on = ids(g).some((x) => c.ids.includes(x)); return `<button class="mi" role="menuitemcheckbox" aria-checked="${on}" data-act="togcol" data-v="${esc(c.name)}"><span class="cdot" style="background:${c.color}"></span><span class="nm">${esc(c.name)}</span>${on ? icon.check : ''}</button>`; }).join('')}</div><div class="sep"></div>` : ''}<button class="mi" data-act="newcol" data-v="${esc(g.id)}">+ Nouvelle</button>`;
+};
+/** Right click on a game, wherever it is shown: `data-g` tells the actions which one. */
+function ctxMenu() {
+  const box = $('#ctx'), g = S.menu === 'ctx' && byId(S.ctx.id);
+  if (!g) { if (box.firstElementChild) box.innerHTML = ''; return; }
+  const sub = (k, label, items) => `<div class="subwrap"><button class="mi" aria-haspopup="menu" aria-expanded="${S.sub === k}" data-act="sub" data-v="${k}">${esc(label)}<span class="r">${icon.right}</span></button>${S.sub === k ? `<div class="menu solid submenu" role="menu">${items}</div>` : ''}</div>`;
+  box.innerHTML = `<div class="menu solid" role="menu" aria-label="${esc(g.name)}" data-g="${esc(g.id)}">
+    <button class="mi" data-act="play-id" data-id="${esc(g.id)}">${playBtn(g)}</button>
+    <div class="sep"></div>
+    <button class="mi" data-act="fav">${esc(isFav(g) ? T('Retirer des favoris', 'Remove from favorites') : T('Ajouter aux favoris', 'Add to favorites'))}</button>
+    ${isSoft(g) ? '' : sub('st', T('Statut', 'Status'), statusItems(g)) + queueItem(g)}
+    ${sub('cols', 'Collections', colItems(g))}
+    <button class="mi" data-act="hide">${esc(isHidden(g) ? T('Afficher', 'Show') : T('Masquer', 'Hide'))}</button>
+  </div>`;
+  const m = box.firstElementChild, z = parseFloat(document.body.style.zoom) || 1, r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(8, Math.min(S.ctx.x, innerWidth - r.width - 8)) / z}px`;
+  m.style.top = `${Math.max(8, Math.min(S.ctx.y, innerHeight - r.height - 8)) / z}px`;
+  fitSub(m);
+}
+/** A submenu opens on the side that has room, and stays inside the window. */
+function fitSub(m) {
+  const s = m.querySelector('.submenu'); if (!s) return;
+  const z = parseFloat(document.body.style.zoom) || 1;
+  if (s.getBoundingClientRect().right > innerWidth - 8) s.classList.add('flip');
+  const r = s.getBoundingClientRect(), over = r.bottom - (innerHeight - 8);
+  if (r.left < 8) s.style.right = `${(parseFloat(getComputedStyle(s).right) || 0) - (8 - r.left) / z}px`; // no room on either side: over its own menu
+  if (over > 0) s.style.top = `${(parseFloat(getComputedStyle(s).top) || 0) - Math.min(over, r.top - 8) / z}px`;
+}
+function closeMenus() { S.menu = null; S.sub = null; renderMenus(); }
+/** The page on screen, after a change to a game. */
+function repaint() { if (S.view === 'game') renderGame(); else if (S.view === 'home') renderHome(); ctxMenu(); }
 /** Menus only: never re-render the page behind them (no layout jump). */
-function renderMenus() { sortMenu(); optsSlot(); renderFree(); renderFriends(); }
+function renderMenus() { sortMenu(); optsSlot(); renderFree(); renderFriends(); ctxMenu(); }
 
 /** Re-render a view in place, keeping the page height and scroll position. */
 function keepScroll(host, paint) {
@@ -687,7 +737,7 @@ function paintHome() {
       <div class="sec-head">
         <div><h2>${S.st || S.vn ? `<span data-notr>${esc(viewName())}</span>${!S.vn && col !== 'Tout' ? ` · ${esc(X(lbl(col)))}` : ''}` : col === 'Tout' ? 'Tous les jeux' : esc(lbl(col))}</h2><span class="muted">${list.length}${S.q ? ` · « ${esc(S.q)} »` : ''}</span></div>
         <div class="row2">
-          ${isCustom(col) ? `<button class="btn2" data-act="delcol" data-v="${esc(col)}">Supprimer</button>` : ''}
+          ${isCustom(col) ? `<button class="btn2" data-act="editcol" data-v="${esc(col.slice(2))}">Modifier</button>` : ''}
           <button class="glass pillbtn" data-act="addgame" title=".exe, .lnk">+ Jeu</button>
           <div class="glass seg vt" role="group" aria-label="Affichage">
             <button data-act="layout" data-v="grid" aria-pressed="${!isList()}" aria-label="Grille">${I('<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>', 16)}</button>
@@ -730,7 +780,6 @@ async function ensureShots(g) {
 
 function optsMenu(g) {
   const st = g.source === 'steam' && g.steamAppid;
-  const inCols = S.user.collections;
   return `<div class="menu solid" role="menu" style="left:0;top:72px;min-width:240px">
     <span class="mh">${esc(g.name.toUpperCase())}</span>
     <button class="mi" data-act="fav">${icon.star(isFav(g))}${isFav(g) ? 'Retirer des favoris' : 'Favori'}</button>
@@ -738,8 +787,7 @@ function optsMenu(g) {
       <button class="mi" data-act="sub" data-v="cols">Collections<span class="r">${icon.right}</span></button>
       ${S.sub === 'cols' ? `<div class="menu solid submenu" role="menu">
         <span class="mh">COLLECTIONS</span>
-        ${inCols.map((c) => `<button class="mi" role="menuitemcheckbox" aria-checked="${ids(g).some((x) => c.ids.includes(x))}" data-act="togcol" data-v="${esc(c.name)}"><span class="cdot" style="background:${c.color}"></span>${esc(c.name)}${ids(g).some((x) => c.ids.includes(x)) ? icon.check : ''}</button>`).join('') || '<span class="muted" style="padding:8px 12px">—</span>'}
-        <div class="sep"></div><button class="mi" data-act="newcol" data-v="${esc(g.id)}">+ Nouvelle</button>
+        ${colItems(g)}
       </div>` : ''}
     </div>
     <button class="mi" data-act="tab" data-v="memo">Mémo</button>
@@ -748,7 +796,7 @@ function optsMenu(g) {
     ${g.copies ? `<button class="mi" data-act="split">${esc(T('Séparer les copies', 'Separate the copies'))}</button>` : (S.user.splitCopies || []).includes(g.id) ? `<button class="mi" data-act="split">${esc(T('Regrouper les copies', 'Group the copies'))}</button>` : ''}
     ${canAdmin(g) ? `<button class="mi" role="menuitemcheckbox" aria-checked="${isAdmin(g)}" data-act="admin">${icon.shield}Lancer en admin${isAdmin(g) ? icon.check : ''}</button>` : ''}
     <div class="sep"></div>
-    ${g.installed ? `<button class="mi" data-act="backup">Sauvegarder</button>` : ''}
+    ${g.installed ? `<button class="mi" data-act="backup">Sauvegarder</button><button class="mi" data-act="saves">${esc(T('Restaurer…', 'Restore…'))}</button>` : ''}
     ${g.installed && g.installPath ? '<button class="mi" data-act="folder">Dossier</button>' : ''}
     <div class="subwrap">
       <button class="mi" data-act="sub" data-v="manage">Gérer<span class="r">${icon.right}</span></button>
@@ -761,6 +809,8 @@ function optsMenu(g) {
         ${st ? `<button class="mi" data-act="store" data-v="steam://nav/games/details/${g.steamAppid}">Voir dans Steam</button>` : ''}
         ${g.steamAppid ? `<button class="mi" data-act="url" data-v="https://store.steampowered.com/app/${g.steamAppid}">Page Steam</button>` : ''}
         <div class="sep"></div>
+        <button class="mi" data-act="cover">${esc(T('Jaquette…', 'Cover…'))}</button>
+        ${ids(g).some((x) => S.user.covers?.[x]) ? `<button class="mi" data-act="cover-del">${esc(T("Jaquette d'origine", 'Original cover'))}</button>` : ''}
         <button class="mi" data-act="hide">${isHidden(g) ? 'Afficher' : 'Masquer'}</button>
         ${g.source === 'pc' ? '<button class="mi danger" data-act="removegame">Retirer</button>' : ''}<button hidden></button>
       </div>` : ''}
@@ -1239,6 +1289,14 @@ function renderModal() {
     return;
   }
   if (S.modal === 'pick' && S.pick) { m.innerHTML = pickHtml(); return; }
+  if (S.modal === 'saves') {
+    const s = S.saves;
+    m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" data-notr aria-label="${esc(T('Restaurer', 'Restore'))}" style="width:min(560px,100%)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:16px"><h2 style="margin:0">${esc(s.name)}</h2><button class="ibtn glass" data-act="close-modal" aria-label="${esc(T('Fermer', 'Close'))}">✕</button></div>
+      ${!s.list ? '<div class="empty">…</div>' : s.list.map((c) => `<div class="srow"><span><b>${esc(fullDate(c.at))}</b><br><span class="muted">${esc(T(`${c.files} fichier(s)`, `${c.files} file(s)`))} · ${esc(kb(c.size))}${c.whole ? '' : ` · ${esc(T('incomplète', 'incomplete'))}`}</span></span><button class="btn2" data-act="save-back" data-v="${c.at}">${esc(T('Restaurer', 'Restore'))}</button></div>`).join('') || `<div class="empty">${esc(T('Aucune sauvegarde', 'No backup'))}</div>`}
+    </div></div>`;
+    return;
+  }
   if (S.modal === 'editgame' && S.edit) {
     const e = S.edit;
     m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="Modifier le jeu">
@@ -1264,15 +1322,16 @@ function renderModal() {
     setTimeout(() => $('#view-name')?.focus(), 50);
     return;
   }
-  if (S.modal.startsWith('newcol')) {
-    const gid = S.modal.split('|')[1] || '';
-    m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="Nouvelle collection" style="width:min(440px,100%)">
-      <h2 style="margin:0">Nouvelle collection</h2>
-      <label for="col-name">Nom</label><input id="col-name" type="text" maxlength="40" placeholder="Nom" autocomplete="off">
-      <div class="row2">${PALETTE.map((c, i) => `<button class="swatch" data-act="colcolor" data-v="${c}" aria-label="${T('Couleur', 'Color')} ${i + 1}" aria-pressed="${i === 0}" style="background:${c}"></button>`).join('')}</div>
-      <div class="row2" style="justify-content:flex-end"><button class="btn2" data-act="close-modal">Annuler</button><button class="btn2 pri" data-act="createcol" data-v="${esc(gid)}">Créer</button></div>
+  if (S.modal.startsWith('newcol') || S.modal === 'editcol') {
+    const old = S.modal === 'editcol' && S.user.collections.find((x) => x.name === S.editCol), gid = old ? '' : S.modal.split('|')[1] || '';
+    const title = old ? T('Modifier la collection', 'Edit collection') : T('Nouvelle collection', 'New collection');
+    m.innerHTML = `<div class="overlay" data-act="close-modal"><div class="dialog solid" role="dialog" aria-modal="true" aria-label="${title}" style="width:min(440px,100%)">
+      <h2 style="margin:0">${title}</h2>
+      <label for="col-name">Nom</label><input id="col-name" type="text" maxlength="40" placeholder="Nom" autocomplete="off" value="${esc(old ? old.name : '')}">
+      <div class="row2">${PALETTE.map((c, i) => `<button class="swatch" data-act="colcolor" data-v="${c}" aria-label="${T('Couleur', 'Color')} ${i + 1}" aria-pressed="${c === S.newColor}" style="background:${c}"></button>`).join('')}</div>
+      <div class="row2" style="justify-content:${old ? 'space-between' : 'flex-end'}">${old ? '<button class="btn2 danger" data-act="delcol">Supprimer</button>' : ''}<span class="row2"><button class="btn2" data-act="close-modal">Annuler</button><button class="btn2 pri" data-act="${old ? 'savecol' : 'createcol'}" data-v="${esc(gid)}">${old ? 'Enregistrer' : 'Créer'}</button></span></div>
       <span class="err" id="col-err"></span></div></div>`;
-    setTimeout(() => $('#col-name')?.focus(), 50);
+    setTimeout(() => { $('#col-name')?.focus(); if (old) $('#col-name')?.select(); }, 50);
     return;
   }
   const a = S.acc, u = S.user;
@@ -1314,6 +1373,7 @@ function renderModal() {
         ${ltog('motion', 'Animations')}
 `}
         <div class="srow"><span>Jaquettes</span>${seg('size', P.size, [['S', 'S'], ['M', 'M'], ['L', 'L']], 'Jaquettes')}</div>
+        <div class="srow"><span>${esc(T('Visuels et genres', 'Art and genres'))}</span><button class="btn2" data-act="rescan">Recharger</button></div>
         <span class="err" id="wp-err"></span>
       </div>
 
@@ -1327,6 +1387,7 @@ function renderModal() {
       <div class="box"><h3>Sauvegardes</h3>
         ${tog('autoBackup', 'Automatiques')}
         <div class="row2"><input id="bk-dir" type="text" value="${esc(u.backupDir || '')}" placeholder="Documents\\Ultimate - Sauvegardes" aria-label="Dossier" style="flex:1"><button class="btn2" data-act="bkopen">Ouvrir</button></div>
+        <div class="srow" title="${esc(T('Réglages, collections, mémos, statuts, notes et temps mesurés. Une copie par jour est gardée.', 'Settings, collections, notes, statuses, ratings and measured time. One copy a day is kept.'))}"><span>${esc(T("Données d'Ultimate", "Ultimate's data"))}</span><span class="row2"><button class="btn2" data-act="data-out">${esc(T('Exporter…', 'Export…'))}</button><button class="btn2" data-act="data-in">${esc(T('Importer…', 'Import…'))}</button></span></div>
       </div>
 
       <div class="box">
@@ -1363,7 +1424,7 @@ function render() {
   if (S.view !== 'stats') $('#stats').innerHTML = '';
   renderTop();
   if (S.view === 'home') renderHome(); else if (S.view === 'game') renderGame(); else if (S.view === 'trophy') renderTrophy(); else renderStats();
-  renderFree(); renderFriends(); renderModal();
+  renderFree(); renderFriends(); renderModal(); ctxMenu();
 }
 function select(id) {
   id = byId(id)?.id || id;
@@ -1468,12 +1529,13 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   const inMenu = e.target.closest('.menu');
   if (!el) { if (S.menu && !inMenu) { S.menu = null; S.sub = null; renderMenus(); } return; }
-  const v = el.dataset.v; const g = cur();
+  const v = el.dataset.v, on = el.closest('[data-g]'), g = on ? byId(on.dataset.g) : cur();
   if (['src', 'col', 'gocol', 'sort', 'sortdir', 'kpi', 'layout'].includes(el.dataset.act)) S.vn = '';
   if (['gocol', 'kpi'].includes(el.dataset.act)) S.st = '';
   switch (el.dataset.act) {
     case 'sel': S.menu = null; select(el.dataset.id); return;
-    case 'play-id': e.stopPropagation(); launch(byId(el.dataset.id), el); return;
+    case 'play-id': e.stopPropagation(); if (S.menu) closeMenus(); launch(byId(el.dataset.id), el); return;
+    case 'undo': { const f = toast.undo; toast.undo = null; $('#toast').className = 'solid'; f?.(); return; }
     case 'play': launch(g, el); return;
     case 'home': goHome(); return;
     case 'stats': S.menu = null; S.view = S.view === 'stats' ? 'home' : 'stats';
@@ -1486,7 +1548,7 @@ document.addEventListener('click', async (e) => {
       if (S.menu === 'free' && S.free === null) invoke('free_games').then((f) => { S.free = f; renderFree(); }).catch(() => { S.free = []; renderFree(); });
       if (S.menu === 'friends') { S.friends = S.friends ?? null; loadSocial(); }
       renderMenus(); return;
-    case 'sub': S.sub = S.sub === v ? null : v; optsSlot(); return;
+    case 'sub': S.sub = S.sub === v ? null : v; if (S.menu === 'ctx') ctxMenu(); else optsSlot(); return;
     case 'tune-fps': setTune(g, { target: +v }); return;
     case 'dev-kill': invoke('dev_kill', { keys: devKeys(DEV.v) }).catch(() => {}); DEV.at = 0; toast(T('Arrêt des serveurs de dev…', 'Stopping dev servers…')); return;
     case 'confirm-yes': closeConfirm(true); return;
@@ -1503,22 +1565,24 @@ document.addEventListener('click', async (e) => {
     case 'save-memo': saveMemo(); return;
     case 'fav': {
       const on = toggleIn(S.user.favorites, g);
-      saveUser(); toast(on ? 'Ajouté aux favoris' : 'Retiré des favoris'); renderGame(); return;
+      if (S.menu === 'ctx') S.menu = null;
+      saveUser(); toast(on ? 'Ajouté aux favoris' : 'Retiré des favoris'); repaint(); return;
     }
     case 'hide': {
       const h = S.user.hidden, off = isHidden(g), all = ids(g);
       S.user.hidden = off ? h.filter((x) => !all.includes(x)) : [...h, ...all]; // every copy
-      saveUser(); regroup(); S.menu = null; toast(off ? 'Affiché' : 'Masqué'); renderGame(); return;
+      saveUser(); regroup(); S.menu = null; repaint();
+      toast(off ? 'Affiché' : 'Masqué', 3200, off ? null : () => { S.user.hidden = S.user.hidden.filter((x) => !all.includes(x)); saveUser(); regroup(); repaint(); }); return;
     }
     case 'togcol': {
       const c = S.user.collections.find((x) => x.name === v); if (!c) return;
       toggleIn(c.ids, g);
-      saveUser(); optsSlot(); return;
+      saveUser(); if (S.menu === 'ctx') repaint(); else optsSlot(); return;
     }
     case 'q-tog': {
       const on = !inQueue(g), all = ids(g);
       S.user.queue = [...(S.user.queue || []).filter((x) => !all.includes(x)), ...(on ? [g.id] : [])];
-      saveUser(); S.menu = null; ensureHltb(g); toast(on ? T('Ajouté à la file', 'Added to queue') : T('Retiré', 'Removed')); renderGame(); return;
+      saveUser(); S.menu = null; ensureHltb(g); toast(on ? T('Ajouté à la file', 'Added to queue') : T('Retiré', 'Removed')); repaint(); return;
     }
     case 'q-up': case 'q-down': { const q = queue(), i = +v, j = i + (el.dataset.act === 'q-up' ? -1 : 1); if (!q[j]) return; [q[i], q[j]] = [q[j], q[i]]; setQueue(q); renderHome(); return; }
     case 'q-del': setQueue(queue().filter((_, i) => i !== +v)); renderHome(); return;
@@ -1537,7 +1601,7 @@ document.addEventListener('click', async (e) => {
       S.user.splitCopies = g.copies ? [...l, ...ids(g)] : l.filter((x) => String(S.raw.find((y) => y.id === x)?.steamAppid) !== k);
       saveUser(); S.menu = null; regroup(); renderGame(); return;
     }
-    case 'status': setStatus(g, v); S.menu = null; toast(v && stat(g) ? `${g.name} · ${ST[v][0]}` : T('Statut retiré', 'Status cleared')); renderGame(); return;
+    case 'status': setStatus(g, v); S.menu = null; toast(v && stat(g) ? `${g.name} · ${ST[v][0]}` : T('Statut retiré', 'Status cleared')); repaint(); return;
     case 'st': S.st = S.st === v && !S.vn ? '' : v; S.vn = ''; renderHome(); return;
     case 'view': {
       const w = (S.user.views || []).find((x) => x.name === v); if (!w) return;
@@ -1553,17 +1617,52 @@ document.addEventListener('click', async (e) => {
     }
     case 'view-del': S.user.views = (S.user.views || []).filter((x) => x.name !== S.vn); S.vn = ''; S.st = ''; saveUser(); renderHome(); return;
     case 'newcol': S.modal = 'newcol|' + (v || ''); S.menu = null; S.newColor = PALETTE[0]; renderModal(); return;
+    case 'editcol': S.editCol = v; S.newColor = S.user.collections.find((x) => x.name === v)?.color; S.menu = null; S.modal = 'editcol'; renderModal(); return;
     case 'colcolor': S.newColor = v; document.querySelectorAll('.swatch').forEach((s) => s.setAttribute('aria-pressed', String(s.dataset.v === v))); return;
-    case 'createcol': {
-      const name = $('#col-name').value.trim();
+    case 'createcol': case 'savecol': {
+      const name = $('#col-name').value.trim(), old = el.dataset.act === 'savecol' && S.user.collections.find((x) => x.name === S.editCol);
       if (!name) { $('#col-err').textContent = 'Donne un nom à la collection.'; return; }
-      if (S.user.collections.some((x) => x.name.toLowerCase() === name.toLowerCase())) { $('#col-err').textContent = 'Cette collection existe déjà.'; return; }
+      if (S.user.collections.some((x) => x !== old && x.name.toLowerCase() === name.toLowerCase())) { $('#col-err').textContent = 'Cette collection existe déjà.'; return; }
+      if (old) {
+        const [was, now] = ['c:' + old.name, 'c:' + name]; // the saved views follow
+        if (S.col === was) S.col = now;
+        for (const w of S.user.views || []) if (w.col === was) w.col = now;
+        old.name = name; old.color = S.newColor || old.color;
+        saveUser(); S.modal = null; toast('Enregistré'); render(); return;
+      }
       S.user.collections.push({ name, color: S.newColor || PALETTE[0], ids: v ? [v] : [] });
       saveUser(); S.modal = null; toast('Créée'); render(); return;
     }
-    case 'delcol': S.user.collections = S.user.collections.filter((x) => 'c:' + x.name !== v); S.col = 'Tout'; saveUser(); renderHome(); return;
+    case 'delcol': {
+      const i = S.user.collections.findIndex((x) => x.name === S.editCol), gone = S.user.collections[i], open = S.col === 'c:' + S.editCol; if (!gone) return;
+      S.user.collections.splice(i, 1); if (open) S.col = 'Tout'; S.modal = null; saveUser(); render();
+      toast(`${gone.name} · ${T('supprimée', 'deleted')}`, 8000, () => { S.user.collections.splice(i, 0, gone); if (open) S.col = 'c:' + gone.name; saveUser(); render(); }); return;
+    }
     case 'backup': S.menu = null; renderGame(); toast('Sauvegarde…');
       invoke('backup_save', { id: g.id }).then((m) => toast(m)).catch((err) => toast(String(err))); return;
+    case 'saves': {
+      S.menu = null; S.modal = 'saves'; const s = S.saves = { id: g.id, name: g.name, list: null }; renderMenus(); renderModal();
+      s.list = await invoke('list_saves', { id: g.id }).catch((err) => { toast(String(err)); return []; });
+      if (S.modal === 'saves' && S.saves === s) renderModal(); return;
+    }
+    case 'save-back': {
+      const s = S.saves, when = fullDate(+v);
+      if (!(await askConfirm(T(`Remettre ${s.name} au ${when} ? L'état actuel est copié avant.`, `Put ${s.name} back to ${when}? The present state is copied first.`), T('Restaurer', 'Restore')))) return;
+      try { const [n, all] = await invoke('restore_save', { id: s.id, at: +v }); toast(n === all ? T(`Restauré : ${n} fichier(s)`, `Restored: ${n} file(s)`) : T(`Restauré en partie : ${n} fichier(s) sur ${all}`, `Partly restored: ${n} of ${all} files`), 6000); } catch (err) { toast(String(err), 6000); }
+      return;
+    }
+    case 'cover': S.menu = null; renderMenus(); pickCover(g); return;
+    case 'cover-del': for (const x of ids(g)) if (S.user.covers?.[x]) await setCover(x, ''); S.menu = null; repaint(); return;
+    case 'data-out': try { if (await invoke('export_data', { prefs: P })) toast(T('Exporté', 'Exported')); } catch (err) { toast(String(err), 6000); } return;
+    case 'data-in': {
+      if (!(await askConfirm(T('Remplacer tes données par celles du fichier ? Les actuelles sont copiées avant.', 'Replace your data with the file? The present data is copied first.'), T('Choisir…', 'Choose…')))) return;
+      try {
+        const p = await invoke('import_data'); if (p === null) return;
+        if (p && typeof p === 'object' && Object.keys(p).length) ls.set('prefs', p);
+        await invoke('refresh', { force: false }).catch(() => {}); location.reload();
+      } catch (err) { toast(String(err), 6000); }
+      return;
+    }
     case 'bkopen': invoke('open_backups').catch((err) => toast(String(err))); return;
     case 'src': S.src = v; S.col = 'Tout'; if (S.view !== 'home') goHome(); else render(); return;
     case 'col': S.col = v; renderHome(); $('#lib')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
@@ -1575,7 +1674,7 @@ document.addEventListener('click', async (e) => {
     case 'trophy': S.view = 'trophy'; S.homeY = window.scrollY; render(); window.scrollTo({ top: 0 }); loadTrophyDates(); return;
     case 'soft': S.showSoft = !S.showSoft; renderHome(); return;
     case 'refresh': refresh(); return;
-    case 'rescan': S.menu = null; refresh(true); toast('…'); return;
+    case 'rescan': S.menu = null; refresh(true); toast(T('Rechargement…', 'Reloading…')); return;
     case 'settings': S.modal = 'settings'; S.menu = null; await Promise.all([loadAccounts(), loadVigie()]); renderModal(); return;
     case 'admin': {
       const on = !isAdmin(g);
@@ -1659,7 +1758,7 @@ document.addEventListener('click', async (e) => {
     case 'up-check': {
       commitSettingsText();
       const st = $('#up-state'); st.textContent = 'Recherche…';
-      try { S.update = await invoke('check_update'); st.textContent = S.update ? `v${S.update.version}` : T('À jour', 'Up to date'); renderModal(); renderUpdPill(); }
+      try { S.update = await invoke('check_update', { force: true }); st.textContent = S.update ? `v${S.update.version}` : T('À jour', 'Up to date'); renderModal(); renderUpdPill(); }
       catch (err) { st.textContent = String(err); }
       return;
     }
@@ -1667,8 +1766,20 @@ document.addEventListener('click', async (e) => {
     case 'wp-mode': P.wp = v; savePrefs(); renderModal(); if (S.view === 'home') renderHome(); return;
     case 'wp-clear': await invoke('set_wallpaper', { dataUrl: '' }); wpPath = null; wpTint = null; renderModal(); if (S.view === 'home') renderHome(); return;
   }
-  if (S.menu) { S.menu = null; S.sub = null; renderMenus(); }
+  if (S.menu) closeMenus();
 });
+document.addEventListener('contextmenu', (e) => {
+  if (e.target.closest('input, textarea') || String(getSelection())) return; // cut, copy, paste
+  e.preventDefault();
+  if (S.modal) return;
+  const col = e.target.closest('.col[data-v^="c:"]');
+  if (col) { act('editcol', { v: col.dataset.v.slice(2) }); return; }
+  const g = byId(e.target.closest('[data-id]')?.dataset.id) || (e.target.closest('.ghero') && cur());
+  S.sub = null; S.menu = g ? 'ctx' : null; S.ctx = g ? { id: g.id, x: e.clientX, y: e.clientY } : null;
+  renderMenus();
+  $('#ctx .mi')?.focus({ preventScroll: true });
+});
+for (const ev of ['scroll', 'resize', 'blur']) addEventListener(ev, () => { if (S.menu === 'ctx') closeMenus(); }, { passive: true });
 
 function openEdit(id) {
   const g = S.games.find((x) => x.id === id);
@@ -1744,7 +1855,13 @@ document.addEventListener('keydown', (e) => {
   if (ctrl && e.key === ',') { e.preventDefault(); act('settings'); }
   if (e.key === 'F5') { e.preventDefault(); refresh(); }
   if (e.key === 'Escape') back();
-  if (e.key === 'Enter' && S.modal?.startsWith('newcol') && document.activeElement?.id === 'col-name') $('[data-act="createcol"]').click();
+  const at = S.menu && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && document.activeElement?.closest('.menu');
+  if (at) {
+    e.preventDefault();
+    const l = [...at.querySelectorAll('.mi')].filter((x) => x.closest('.menu') === at), i = l.indexOf(document.activeElement);
+    l[(i + (e.key === 'ArrowDown' ? 1 : l.length - 1)) % l.length]?.focus();
+  }
+  if (e.key === 'Enter' && document.activeElement?.id === 'col-name') $('[data-act="createcol"], [data-act="savecol"]').click();
   if (e.key === 'Enter' && document.activeElement?.id === 'view-name') $('[data-act="view-create"]').click();
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement?.id === 'memo-ta') saveMemo();
 });
@@ -1766,6 +1883,29 @@ document.addEventListener('input', (e) => {
     if (S.view === 'home') renderHome();
   }
 });
+const fullDate = (s) => new Date(s * 1000).toLocaleString(LOCALE, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', ...(Date.now() / 1000 - s > 300 * 86400 ? { year: 'numeric' } : {}) });
+const kb = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1000))} ${T('Ko', 'KB')}` : `${dec(n / 1e6)} ${T('Mo', 'MB')}`);
+const asUrl = (f) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(f); });
+/** A picture of the user's for a game, no bigger than the largest cover shown. */
+function pickCover(g) {
+  const i = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', id: 'cov-file', hidden: true });
+  document.body.append(i);
+  i.addEventListener('cancel', () => i.remove());
+  i.addEventListener('change', async () => {
+    i.remove();
+    try {
+      const b = await createImageBitmap(i.files[0]), k = Math.min(1, 600 / b.width, 1200 / b.height), c = new OffscreenCanvas(Math.max(1, Math.round(b.width * k)), Math.max(1, Math.round(b.height * k)));
+      const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, c.width, c.height);
+      await setCover(g.id, await asUrl(await c.convertToBlob({ type: 'image/jpeg', quality: 0.9 }))); repaint();
+    } catch (err) { toast(err instanceof Error ? T('Image illisible', 'Unreadable image') : String(err)); }
+  });
+  i.click();
+}
+async function setCover(id, dataUrl) {
+  const p = await invoke('set_cover', { id, dataUrl }), c = { ...(S.user.covers || {}) };
+  if (p) c[id] = p; else delete c[id];
+  S.user.covers = c; regroup(); S.homeDirty = true;
+}
 /** Rust reads JPEG and PNG; the other pictures the page can show (WebP, AVIF, BMP…) become a JPEG. */
 async function asJpeg(f) {
   if (['image/jpeg', 'image/png'].includes(f.type)) return f;
@@ -1786,7 +1926,7 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'wp-file' && t.files[0]) {
     try {
       const f = await asJpeg(t.files[0]);
-      const url = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(f); });
+      const url = await asUrl(f);
       await invoke('set_wallpaper', { dataUrl: url }); wpPath = await invoke('get_wallpaper'); await loadWpTint(); renderModal(); if (S.view === 'home') renderHome(); toast('Enregistré'); }
     catch (err) { t.value = ''; $('#wp-err').textContent = err instanceof Error ? T('Image illisible', 'Unreadable image') : String(err); }
   }
@@ -1898,9 +2038,10 @@ function commands() {
   if (VIG.caps.gameMode) L.push({ t: T('Rendre le mode jeu maintenant (Lookout --apres-jeu)', 'End game mode now (Lookout --apres-jeu)'), run: () => { invoke('game_mode_end').catch(() => {}); toast(T('Fin du mode jeu…', 'Ending game mode…')); } });
   if (VIG.caps.devState) L.push({ t: `${T('Garde-fou dev', 'Dev guard')} : ${onoff(S.user.devGuard)}`, run: () => { S.user.devGuard = !S.user.devGuard; saveUser(); toast(`${T('Garde-fou dev', 'Dev guard')} : ${onoff(S.user.devGuard)}`); } });
   if (VIG.caps.devKill) L.push({ t: T('Couper les serveurs de dev, Docker et WSL', 'Stop dev servers, Docker and WSL'), run: () => { invoke('dev_kill', { keys: devKeys(DEV.v) }).catch(() => {}); DEV.at = 0; toast(T('Arrêt des serveurs de dev…', 'Stopping dev servers…')); } });
+  L.push({ t: T('Recharger visuels et genres', 'Reload art and genres'), run: () => act('rescan') }, { t: T('Exporter mes données…', 'Export my data…'), run: () => act('data-out') });
   if (g) {
     if (canAdmin(g)) L.push({ t: `${g.name} · ${T('lancer en admin', 'run as admin')} : ${onoff(isAdmin(g))}`, run: () => act('admin') });
-    if (g.installed) L.push({ t: `${g.name} · ${T('sauvegarder les saves', 'back up saves')}`, run: () => act('backup') });
+    if (g.installed) L.push({ t: `${g.name} · ${T('sauvegarder les saves', 'back up saves')}`, run: () => act('backup') }, { t: `${g.name} · ${T('restaurer une sauvegarde…', 'restore a backup…')}`, run: () => act('saves') });
     if (g.installed && g.installPath) L.push({ t: `${g.name} · ${T('ouvrir le dossier', 'open folder')}`, run: () => act('folder') });
     for (const k of STATUSES) if (stat(g) !== k) L.push({ t: `${g.name} · ${T('statut', 'status')} : ${ST[k][0]}`, run: () => act('status', { v: k }) });
     L.push({ t: `${g.name} · ${T('mémo', 'notes')}`, run: () => act('tab', { v: 'memo' }) });
@@ -1980,7 +2121,7 @@ function palRun(i, page) {
 
 // ---------- gamepad: spatial navigation ----------
 
-const PAD = { prev: {}, t: 0 };
+const PAD = { prev: {}, t: 0, on: false };
 function focusables() {
   return [...document.querySelectorAll('[data-act], input, select, textarea, a[href]')].filter((el) => {
     const r = el.getBoundingClientRect();
@@ -2019,10 +2160,11 @@ function pollPad() {
     if (edge(9)) setBig(!P.big);
     PAD.prev = Object.fromEntries(pad.buttons.map((x, i) => [i, x.pressed]));
   }
-  requestAnimationFrame(pollPad);
+  PAD.on = !!pad;
+  if (pad) requestAnimationFrame(pollPad);
 }
-addEventListener('gamepadconnected', () => { toast('Manette détectée'); });
-requestAnimationFrame(pollPad);
+// Looked at only while one is there (the browser says so at its first button, also on a new page).
+addEventListener('gamepadconnected', () => { toast('Manette détectée'); if (!PAD.on) { PAD.on = true; requestAnimationFrame(pollPad); } });
 
 // Broken images (CSP forbids inline onerror handlers): what to do is in data-err.
 document.addEventListener('error', (e) => {
@@ -2092,6 +2234,9 @@ const setLog = (l) => { S.days = l?.days || {}; S.since = l?.since || {}; };
   }
   if (P.big) getCurrentWindow().setFullscreen(true).catch(() => {});
   await listen('library', (e) => onLibrary(e.payload));
+  await listen('games', (e) => { const m = new Map(e.payload.map((g) => [g.id, g])); onLibrary(S.raw.map((g) => m.get(g.id) || g)); });
+  // it was minimised and paused: what happened meanwhile
+  await listen('wake', async () => { S.achsum = await invoke('get_achsum'); S.hltb = await invoke('get_hltb'); loadActivity(); onLibrary(await invoke('get_cached')); checkShared(); });
   await listen('socle', () => checkShared());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkShared(); });
   sysDark.addEventListener('change', () => { if (SH) render(); });

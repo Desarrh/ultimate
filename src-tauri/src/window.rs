@@ -4,7 +4,7 @@
 
 use crate::{vigie, AppState};
 use std::{sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, Mutex}, time::{Duration, Instant}};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
 
 const LABEL: &str = "main";
 /// Closed by the user: kept this long in case it is opened again at once.
@@ -17,13 +17,51 @@ static BACK: AtomicBool = AtomicBool::new(false);
 static CREATED: AtomicU64 = AtomicU64::new(0);
 static BUILDING: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Copy)]
+/// Where the window is when it is neither maximised nor minimised: left, top, right, bottom.
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct Place {
-    pos: PhysicalPosition<i32>,
-    size: PhysicalSize<u32>,
+    rect: [i32; 4],
     max: bool,
 }
-static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+
+fn place_file(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<AppState>().dir.join("window.json")
+}
+
+/// Keeps the place of the window for the next time, also after a restart of the PC.
+pub fn remember(app: &AppHandle) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
+    let Some(w) = get(app).filter(|w| !w.is_fullscreen().unwrap_or(false)) else { return }; // controller mode: not a place
+    let Ok(h) = w.hwnd() else { return };
+    let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: a window of this process, a structure of the right size
+    if unsafe { GetWindowPlacement(h.0 as _, &mut p) } == 0 {
+        return;
+    }
+    let r = p.rcNormalPosition;
+    let now = Place { rect: [r.left, r.top, r.right, r.bottom], max: p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0 };
+    if now != crate::load(&place_file(app)) {
+        let _ = crate::save(&place_file(app), &now);
+    }
+}
+
+/// Puts the window back, still invisible. Windows brings it back on a screen if its own is gone.
+fn put_back(app: &AppHandle, w: &WebviewWindow) {
+    use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::{SetWindowPlacement, SW_HIDE, WINDOWPLACEMENT}};
+    let p: Place = crate::load(&place_file(app));
+    let [left, top, right, bottom] = p.rect;
+    if right - left < 200 || bottom - top < 200 {
+        return; // never opened
+    }
+    let place = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, showCmd: SW_HIDE as u32, rcNormalPosition: RECT { left, top, right, bottom }, ..Default::default() };
+    if let Ok(h) = w.hwnd() {
+        // SAFETY: a window of this process
+        unsafe { SetWindowPlacement(h.0 as _, &place) };
+    }
+    if p.max {
+        let _ = w.maximize();
+    }
+}
 
 fn get(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
@@ -35,13 +73,7 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let conf = app.config().app.windows.iter().find(|w| w.label == LABEL).cloned().expect("main window in tauri.conf.json");
     let w = WebviewWindowBuilder::from_config(app, &conf)?.build()?;
     CREATED.fetch_add(1, SeqCst);
-    if let Some(p) = *PLACE.lock().unwrap() {
-        let _ = w.set_size(p.size);
-        let _ = w.set_position(p.pos);
-        if p.max {
-            let _ = w.maximize();
-        }
-    }
+    put_back(app, &w);
     Ok(w)
 }
 
@@ -60,6 +92,7 @@ pub fn show(app: &AppHandle, focus: bool) {
         if vigie::sandbox().is_some() {
             return; // automated test: the window stays invisible
         }
+        wake(&app);
         if focus {
             let _ = w.show();
             let _ = w.unminimize();
@@ -79,16 +112,68 @@ fn show_behind(w: &WebviewWindow) {
     }
 }
 
-fn destroy(w: &WebviewWindow) {
-    if !w.is_minimized().unwrap_or(false) {
-        let max = w.is_maximized().unwrap_or(false);
-        if let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) {
-            let old = *PLACE.lock().unwrap();
-            // maximised: keep the size it had before
-            let (pos, size) = if max { old.map(|p| (p.pos, p.size)).unwrap_or((pos, PhysicalSize::new(1440, 900))) } else { (pos, size) };
-            *PLACE.lock().unwrap() = Some(Place { pos, size, max });
-        }
+/// Minimised for this long: the page sleeps.
+const NAP: Duration = Duration::from_secs(30);
+static ASLEEP: AtomicBool = AtomicBool::new(false);
+
+/// The window was minimised, or came back. Minimised, the page is paused and its memory given back to Windows;
+/// it is told to catch up when it wakes (nothing reaches a paused page).
+pub fn resized(app: &AppHandle) {
+    let small = |app: &AppHandle| get(app).is_some_and(|w| w.is_minimized().unwrap_or(false));
+    if !small(app) {
+        wake(app);
+        return;
     }
+    let (app, turn) = (app.clone(), TURN.load(SeqCst));
+    std::thread::spawn(move || {
+        std::thread::sleep(NAP);
+        if TURN.load(SeqCst) == turn && small(&app) && !ASLEEP.swap(true, SeqCst) {
+            sleep(&app, true);
+        }
+    });
+}
+
+/// Before anything is sent to the page: asleep, it would never hear it.
+pub fn wake(app: &AppHandle) {
+    if ASLEEP.swap(false, SeqCst) {
+        sleep(app, false);
+        let _ = app.emit("wake", ());
+    }
+}
+
+/// On screen: neither closed nor minimised (Windows calls a minimised window visible).
+pub fn on_screen(app: &AppHandle) -> bool {
+    get(app).is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
+fn sleep(app: &AppHandle, on: bool) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, TrySuspendCompletedHandler};
+    use windows_core::Interface;
+    let Some(w) = get(app) else { return };
+    // SAFETY: COM calls on the thread of the web view, all of them optional (older WebView2: nothing happens)
+    let _ = w.with_webview(move |v| unsafe {
+        let c = v.controller();
+        let Ok(core) = c.CoreWebView2() else { return };
+        let level = |l| { if let Ok(x) = core.cast::<ICoreWebView2_19>() { let _ = x.SetMemoryUsageTargetLevel(l); } };
+        if on {
+            let _ = c.SetIsVisible(false); // needed before a suspension
+            level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            if let Ok(x) = core.cast::<ICoreWebView2_3>() {
+                let _ = x.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        } else {
+            if let Ok(x) = core.cast::<ICoreWebView2_3>() {
+                let _ = x.Resume();
+            }
+            level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            let _ = c.SetIsVisible(true);
+        }
+    });
+}
+
+fn destroy(app: &AppHandle, w: &WebviewWindow) {
+    remember(app);
+    ASLEEP.store(false, SeqCst);
     let _ = w.destroy();
 }
 
@@ -96,6 +181,7 @@ fn destroy(w: &WebviewWindow) {
 pub fn hide(app: &AppHandle) {
     let turn = TURN.fetch_add(1, SeqCst) + 1;
     BACK.store(false, SeqCst);
+    remember(app);
     if let Some(w) = get(app) {
         let _ = w.hide();
     }
@@ -104,7 +190,7 @@ pub fn hide(app: &AppHandle) {
         std::thread::sleep(GRACE);
         if TURN.load(SeqCst) == turn {
             if let Some(w) = get(&app) {
-                destroy(&w);
+                destroy(&app, &w);
             }
         }
     });
@@ -119,7 +205,7 @@ pub fn game_started(app: &AppHandle) {
         // in a test the window is never visible: considered open
         BACK.store(w.is_visible().unwrap_or(false) || vigie::sandbox().is_some(), SeqCst);
         TURN.fetch_add(1, SeqCst);
-        destroy(&w);
+        destroy(app, &w);
     }
 }
 

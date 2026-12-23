@@ -53,6 +53,12 @@ pub fn try_load<T: DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
             unread(true);
             return Err(locked(p));
         }
+        unread(false);
+        // the copy of the day (see vault.rs) knows what it held
+        if let Some(v) = crate::vault::last_good(p).and_then(|v| serde_json::from_value::<T>(v.clone()).ok().map(|t| (t, v))) {
+            let _ = save(p, &v.1);
+            return Ok(v.0);
+        }
     }
     unread(false);
     Ok(v.unwrap_or_default())
@@ -104,6 +110,11 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> Store<T> {
             *v = Some(try_load(&self.path)?);
         }
         Ok(v.clone().unwrap())
+    }
+    /// The file changed under it (import).
+    pub fn reload(&self) -> Result<(), String> {
+        *self.v.lock().unwrap() = Some(try_load(&self.path)?);
+        Ok(())
     }
     /// The default while the file cannot be read.
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {

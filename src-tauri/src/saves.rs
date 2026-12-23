@@ -120,21 +120,13 @@ pub fn documents() -> Option<PathBuf> {
 /// Backups kept per game: older dated folders are removed after a new one is made.
 const KEEP: usize = 10;
 
-fn prune(game_dir: &Path, keep: usize) {
-    let Ok(rd) = fs::read_dir(game_dir) else { return };
-    // only our own dated folders (Unix seconds), never anything else the user put there
-    let (mut whole, mut part) = (vec![], vec![]);
-    for e in rd.flatten().filter(|e| e.path().is_dir()) {
-        let n = e.file_name().to_string_lossy().to_string();
-        let (t, l) = match n.strip_suffix(PART) { Some(t) => (t, &mut part), None => (n.as_str(), &mut whole) };
-        if let Ok(t) = t.parse::<u64>() {
-            l.push((t, e.path()));
-        }
-    }
-    for (mut l, keep) in [(whole, keep), (part, 2)] {
-        l.sort();
-        for (_, p) in l.iter().take(l.len().saturating_sub(keep)) {
-            let _ = fs::remove_dir_all(p);
+fn prune(game_dir: &Path, keep: usize, spare: Option<u64>) {
+    let (whole, part): (Vec<_>, Vec<_>) = dated(game_dir).into_iter().partition(|d| d.1);
+    for (l, keep) in [(whole, keep), (part, 2)] {
+        for (at, _, p) in l.iter().take(l.len().saturating_sub(keep)) {
+            if Some(*at) != spare {
+                let _ = fs::remove_dir_all(p);
+            }
         }
     }
 }
@@ -217,11 +209,16 @@ pub struct Saved {
     /// files (or folders) that could not be copied
     pub missed: u64,
     pub dir: PathBuf,
+    /// nothing changed since the last complete copy: none was made
+    pub same: bool,
 }
 impl Saved {
     /// One line for the user.
     pub fn short(&self) -> String {
         let (n, m) = (self.files, self.missed);
+        if self.same {
+            return if crate::accounts::fr() { format!("Sauvegarde déjà à jour : {n} fichier(s)") } else { format!("Backup already up to date: {n} file(s)") };
+        }
         match (m, crate::accounts::fr()) {
             (0, true) => format!("Sauvegarde : {n} fichier(s)"),
             (0, false) => format!("Backup: {n} file(s)"),
@@ -239,16 +236,55 @@ const PART: &str = "-incomplet";
 /// Waits before trying again the files another program holds (the game that just closed, the store's cloud).
 const AGAIN: [u64; 2] = [500, 1500];
 
-/// Copies every save file of the game into `<backup_dir>/<game>/<date>`.
-pub fn backup(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>, base: Option<&str>) -> Result<Saved, String> {
-    let fr = crate::accounts::fr();
-    let say = |a: &str, b: &str| if fr { a.to_string() } else { b.to_string() };
+/// Same size and same date (exFAT drives keep them to 2 s).
+fn alike(a: &Path, b: &Path) -> bool {
+    let m = |p: &Path| fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let Some(((n, t), (k, u))) = m(a).zip(m(b)) else { return false };
+    n == k && t.max(u).duration_since(t.min(u)).unwrap_or_default() <= Duration::from_secs(2)
+}
+
+/// Does this copy hold these files as they are now, and no other?
+fn up_to_date(copy: &Path, files: &BTreeSet<PathBuf>) -> bool {
+    let (mut l, mut missed) = (BTreeSet::new(), 0);
+    walk(copy, &mut l, &mut missed);
+    missed == 0 && l.len() == files.len() && files.iter().all(|f| alike(f, &copy.join(inside(f))))
+}
+
+fn say(a: &str, b: &str) -> String {
+    if crate::accounts::fr() { a.into() } else { b.into() }
+}
+
+/// Folder of the copies of a game.
+fn game_dir(backup_dir: &Path, name: &str) -> PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+    backup_dir.join(safe.trim())
+}
+
+/// Dated copies in the folder of a game, the oldest first: (Unix seconds, complete, folder). Only our own
+/// folders, never anything else the user put there.
+fn dated(game_dir: &Path) -> Vec<(u64, bool, PathBuf)> {
+    let mut l: Vec<_> = fs::read_dir(game_dir).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| {
+        let n = e.file_name().to_string_lossy().to_string();
+        let t = n.strip_suffix(PART);
+        Some((t.unwrap_or(&n).parse().ok()?, t.is_none(), e.path()))
+    }).collect();
+    l.sort();
+    l
+}
+
+/// Where this game keeps its saves on this PC (patterns).
+fn places(manifest: &Path, name: &str, appid: Option<u32>, base: Option<&str>) -> Result<Vec<String>, String> {
     let pats = patterns(manifest, name, appid);
     if pats.is_empty() {
-        return Err(if fr { format!("Emplacement des sauvegardes de {name} inconnu.") } else { format!("Don't know where {name} keeps its saves.") });
+        return Err(say(&format!("Emplacement des sauvegardes de {name} inconnu."), &format!("Don't know where {name} keeps its saves.")));
     }
+    Ok(pats.iter().filter_map(|p| expand(p, base, appid)).collect())
+}
+
+/// Copies every save file of the game into `<backup_dir>/<game>/<date>`. `spare`: a copy never cleaned up now.
+pub fn backup(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>, base: Option<&str>, spare: Option<u64>) -> Result<Saved, String> {
     let (mut files, mut missed) = (BTreeSet::new(), 0u64);
-    for x in pats.iter().filter_map(|p| expand(p, base, appid)) {
+    for x in places(manifest, name, appid, base)? {
         for m in glob::glob(&x).into_iter().flatten() {
             match m {
                 Ok(p) => walk(&p, &mut files, &mut missed),
@@ -259,12 +295,14 @@ pub fn backup(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>
     if files.is_empty() && missed == 0 {
         return Err(say("Aucun fichier de sauvegarde trouvé sur ce PC.", "No save file found on this PC."));
     }
+    let game_dir = game_dir(backup_dir, name);
+    if let Some((_, _, dir)) = dated(&game_dir).into_iter().rfind(|d| d.1).filter(|d| missed == 0 && up_to_date(&d.2, &files)) {
+        return Ok(Saved { files: files.len() as u64, missed: 0, dir, same: true });
+    }
     let size: u64 = files.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum();
     if free(backup_dir).is_some_and(|f| f < size + (200 << 20)) {
         return Err(say("Pas assez de place pour la sauvegarde.", "Not enough room for the backup."));
     }
-    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
-    let game_dir = backup_dir.join(safe.trim());
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
     // under its final name only once complete
     let part = game_dir.join(format!("{stamp}{PART}"));
@@ -289,8 +327,58 @@ pub fn backup(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>
     }
     let whole = game_dir.join(stamp.to_string());
     let dir = if missed == 0 && fs::rename(&part, &whole).is_ok() { whole } else { part };
-    prune(&game_dir, KEEP);
-    Ok(Saved { files: n, missed, dir })
+    prune(&game_dir, KEEP, spare);
+    Ok(Saved { files: n, missed, dir, same: false })
+}
+
+/// A copy that can be put back.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Copy {
+    /// Unix seconds: also its name
+    pub at: u64,
+    pub files: u64,
+    pub size: u64,
+    pub whole: bool,
+}
+
+/// The copies of a game, the newest first.
+pub fn copies(backup_dir: &Path, name: &str) -> Vec<Copy> {
+    dated(&game_dir(backup_dir, name)).into_iter().rev().map(|(at, whole, p)| {
+        let (mut l, mut missed) = (BTreeSet::new(), 0);
+        walk(&p, &mut l, &mut missed);
+        Copy { at, whole, files: l.len() as u64, size: l.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum() }
+    }).collect()
+}
+
+/// Where a file of a backup came from: `C\\a\\b` -> `C:\\a\\b`.
+fn outside(rel: &Path) -> Option<PathBuf> {
+    let mut c = rel.components();
+    let drive = c.next()?.as_os_str().to_str().filter(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_alphabetic()))?;
+    Some(Path::new(&format!("{drive}:\\")).join(c.as_path()))
+}
+
+/// Puts a copy back where the game reads it, after a copy of the present state. Only over places where this game
+/// keeps its saves; files the copy does not hold stay. Returns (put back, all).
+pub fn restore(manifest: &Path, backup_dir: &Path, name: &str, appid: Option<u32>, base: Option<&str>, at: u64) -> Result<(u64, u64), String> {
+    let (_, _, dir) = dated(&game_dir(backup_dir, name)).into_iter().find(|d| d.0 == at).ok_or_else(|| say("Copie introuvable.", "Copy not found."))?;
+    let pats: Vec<glob::Pattern> = places(manifest, name, appid, base)?.iter().filter_map(|x| glob::Pattern::new(&x.replace('/', "\\")).ok()).collect();
+    let any_case = glob::MatchOptions { case_sensitive: false, ..Default::default() };
+    match backup(manifest, backup_dir, name, appid, base, Some(at)) {
+        Ok(s) if s.missed > 0 => return Err(say("Des fichiers sont utilisés par un autre programme : rien n'a été changé.", "Some files are used by another program: nothing was changed.")),
+        Err(e) if e != say("Aucun fichier de sauvegarde trouvé sur ce PC.", "No save file found on this PC.") => return Err(e),
+        _ => {}
+    }
+    let (mut l, mut missed) = (BTreeSet::new(), 0);
+    walk(&dir, &mut l, &mut missed);
+    let all = l.len() as u64 + missed;
+    let n = l.iter().filter(|f| {
+        let Some(to) = f.strip_prefix(&dir).ok().and_then(outside).filter(|to| to.ancestors().any(|a| pats.iter().any(|p| p.matches_path_with(a, any_case)))) else { return false };
+        alike(f, &to) || (to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && fs::copy(f, &to).is_ok())
+    }).count() as u64;
+    if n == 0 {
+        return Err(say("Rien n'a pu être remis en place.", "Nothing could be put back."));
+    }
+    Ok((n, all))
 }
 
 #[cfg(test)]
@@ -320,10 +408,34 @@ mod tests {
             fs::create_dir_all(d.join(t)).unwrap();
         }
         fs::create_dir_all(d.join("mes notes")).unwrap();
-        prune(&d, 2);
+        prune(&d, 2, None);
         let mut left: Vec<String> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         left.sort();
         assert_eq!(left, vec!["300", "400", "600-incomplet", "700-incomplet", "mes notes"], "incomplete ones never push out the others");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// cargo test save_cost -- --ignored --nocapture: a copy, then the same with nothing changed.
+    #[test]
+    #[ignore]
+    fn save_cost() {
+        let d = std::env::temp_dir().join(format!("ultimate-cost-{}", std::process::id()));
+        let game = d.join("Jeu");
+        fs::create_dir_all(game.join("saves")).unwrap();
+        for i in 0..200 {
+            fs::write(game.join(format!("saves/{i}.sav")), vec![i as u8; 1 << 20]).unwrap();
+        }
+        let m = d.join("m.yaml");
+        let other: String = (0..60_000).map(|i| format!("Autre {i}:\n  files:\n    <base>/s{i}:\n      tags:\n        - save\n  steam:\n    id: {i}\n")).collect();
+        fs::write(&m, other + "Jeu:\n  files:\n    <base>/saves:\n      tags:\n        - save\n").unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let s = backup(&m, &d.join("out"), "Jeu", None, game.to_str(), None).unwrap();
+            println!("200 files, 200 MB: {} ms, copied: {}", t.elapsed().as_millis(), !s.same);
+        }
+        let t = std::time::Instant::now();
+        patterns(&m, "Jeu", None);
+        println!("list of places, {} MB: {} ms", fs::metadata(&m).unwrap().len() >> 20, t.elapsed().as_millis());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -340,16 +452,50 @@ mod tests {
         }
         let m = d.join("m.yaml");
         fs::write(&m, "Jeu:\n  files:\n    <base>/saves:\n      tags:\n        - save\n").unwrap();
-        let go = || backup(&m, &d.join("out"), "Jeu", None, game.to_str()).unwrap();
+        let go = || backup(&m, &d.join("out"), "Jeu", None, game.to_str(), None).unwrap();
         let s = go();
         assert_eq!((s.files, s.missed), (3, 0));
         let copied = s.dir.join(inside(&game)).join("saves/sub/c.sav");
         assert_eq!(fs::read(copied).unwrap(), b"sub/c.sav");
+        // nothing changed: no other copy
+        let again = go();
+        assert!(again.same && again.dir == s.dir && again.files == 3);
+        fs::write(game.join("saves/b.sav"), "changed").unwrap();
         let hold = fs::OpenOptions::new().read(true).share_mode(0).open(game.join("saves/b.sav")).unwrap();
         let s = go();
         assert_eq!((s.files, s.missed), (2, 1));
         assert!(s.dir.to_string_lossy().ends_with(PART) && (s.short().contains("incomplète") || s.short().contains("Incomplete")));
         drop(hold);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_goes_back_where_it_came_from() {
+        let d = std::env::temp_dir().join(format!("ultimate-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let game = d.join("Jeu [GOG]");
+        let sav = game.join("saves");
+        fs::create_dir_all(&sav).unwrap();
+        fs::write(sav.join("a.sav"), "chapter 1").unwrap();
+        let m = d.join("m.yaml");
+        fs::write(&m, "Jeu:\n  files:\n    <base>/saves:\n      tags:\n        - save\n").unwrap();
+        let out = d.join("out");
+        let old = backup(&m, &out, "Jeu", None, game.to_str(), None).unwrap().dir;
+        // an older date, and a stranger in the copy: never written outside the saves of the game
+        let first = old.with_file_name("1000");
+        fs::rename(&old, &first).unwrap();
+        fs::write(first.join(inside(&game)).join("game.exe"), "evil").unwrap();
+        fs::write(sav.join("a.sav"), "chapter 9, lost").unwrap();
+        fs::write(sav.join("new.sav"), "later").unwrap();
+        assert_eq!(restore(&m, &out, "Jeu", None, game.to_str(), 1000).unwrap(), (1, 2));
+        assert_eq!(fs::read_to_string(sav.join("a.sav")).unwrap(), "chapter 1");
+        assert!(sav.join("new.sav").exists() && !game.join("game.exe").exists());
+        // the state before is a copy like the others, the newest first
+        let l = copies(&out, "Jeu");
+        assert_eq!((l.len(), l[1].at, l[0].files, l[0].whole), (2, 1000, 2, true));
+        assert_eq!(restore(&m, &out, "Jeu", None, game.to_str(), l[0].at).unwrap(), (2, 2));
+        assert_eq!(fs::read_to_string(sav.join("a.sav")).unwrap(), "chapter 9, lost");
+        assert!(restore(&m, &out, "Jeu", None, game.to_str(), 5).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 

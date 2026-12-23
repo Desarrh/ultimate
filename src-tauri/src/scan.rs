@@ -78,6 +78,14 @@ pub fn steam_counters(seen: Option<std::time::SystemTime>) -> Option<(std::time:
     (seen != Some(t)).then(|| (t, steam_playtimes(&root)))
 }
 
+/// The game Steam is running now, whoever started it.
+pub fn steam_running() -> Option<u32> {
+    if crate::vigie::sandbox().is_some() {
+        return None;
+    }
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").ok()?.get_value::<u32, _>("RunningAppID").ok().filter(|a| *a > 0)
+}
+
 fn steam() -> Vec<Game> {
     steam_root().map(steam_in).unwrap_or_default()
 }

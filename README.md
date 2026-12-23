@@ -49,7 +49,10 @@ Updates install from inside the app in one click (signed packages).
 - **News & patch notes** — official announcements only.
 - **Free games & deals** — weekly freebies on Epic, Steam and GOG, discounts on your Steam wishlist, Windows notifications.
 - **Steam friends** — who's online and what they play.
-- **Save backups** — copies your save files using the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest).
+- **Save backups** — copies your save files after each game using the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest), ten versions kept, any of them put back in one click.
+- **Right click** — play, status, queue, collections, hide, on any cover.
+- **Your covers** — pick your own picture for any game.
+- **Your data stays yours** — a dated copy every day, export and import in Settings, a damaged file repairs itself.
 - **Stats** — totals, top games, genres, platforms, daily history and streak.
 - **Light on resources** — closed to the tray or during a game, the window is freed and only the small Rust core stays; artwork resized to the displayed size and cached, virtualised grid.
 - **English & French** — follows your Windows language, switchable in Settings (the installer too).
